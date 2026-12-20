@@ -141,10 +141,11 @@ function frame(now) {
 }
 
 // ---------- rod fishing bites ----------
-let biteTimer = 0, bitePending = null;
+let biteTimer = 0, bitePending = null, fishOn = false;
 function rodFishing(dt) {
   if (!G.fishing || G.fishing.gear !== 'rod' || G.compression > 10 || G.docked) { bitePending = null; $('#bite').classList.add('hidden'); return; }
   if (Math.abs(G.nav.u) / KN > GEAR.rod.troll + 0.35) return;
+  if (UI.mg || fishOn) return; // one fish at a time: nothing else bites while you're reeling
   if (bitePending) { bitePending.t -= dt; if (bitePending.t <= 0) { bitePending = null; $('#bite').classList.add('hidden'); toast('The fish spat the hook…', 'info'); } return; }
   const st = stats();
   const g = fishingGroundAt(G.nav.lat, G.nav.lon);
@@ -159,16 +160,17 @@ function rodFishing(dt) {
     const w = SPECIES[sp].w * (0.4 + Math.random() * Math.random() * 1.8);
     bitePending = { sp, w, t: 4 };
     $('#bite').classList.remove('hidden');
-    $('#bite').innerHTML = `🎣 <b>FISH ON!</b> Press <kbd>B</kbd> to strike!`;
+    $('#bite').innerHTML = `🎣 <b>FISH ON!</b> Press <kbd>Space</kbd> to strike!`;
     audio.beep(1200, 0.06, 2);
     G.compression = 1;
   }
 }
 function strike() {
   if (!bitePending) return;
-  const b = bitePending; bitePending = null; $('#bite').classList.add('hidden');
+  const b = bitePending; bitePending = null; $('#bite').classList.add('hidden'); fishOn = true; biteTimer = 0;
   const strength = clamp(Math.log10(b.w + 1) / 2.4, 0.1, 1.1);
   startMinigame({ game: 'reel', sev: 1, title: `Something big is pulling! (${SPECIES[b.sp].name}?)`, fish: { name: SPECIES[b.sp].name, strength }, onDone: ok => {
+    fishOn = false; biteTimer = 0;
     if (ok) { const s = ship(), st = stats(); const room = st.t.fishHold - Object.values(s.fish).reduce((a, c) => a + c, 0); if (room < b.w) { toast('No room left in the fish hold — released.', 'warn'); return; } Game.addFish(s, b.sp, b.w); G.fishing.caught += b.w; G.stats.fishKg += b.w; s.inv.bait = Math.max(0, s.inv.bait - 0.3); toast(`Landed a ${b.w.toFixed(1)} kg ${SPECIES[b.sp].name}!`, 'good', b.sp); audio.chime(); }
     else toast('It got away!', 'info');
   } });
@@ -239,7 +241,7 @@ window.addEventListener('keydown', e => {
     case 'KeyW': if (usesTelegraph(op)) { Game.cancelSpeedHold(); } if (usesTelegraph(op)) nav.tele = Math.min(TELE.length - 1, nav.tele + 1); break;
     case 'KeyS': if (usesTelegraph(op)) { Game.cancelSpeedHold(); } if (usesTelegraph(op)) nav.tele = Math.max(0, nav.tele - 1); break;
     case 'KeyX': nav.rudderCmd = 0; break;
-    case 'Space': e.preventDefault(); if (!e.repeat && performance.now() - (UI.mgEndedAt || 0) > 1500) keyAction('allstop'); break;
+    case 'Space': e.preventDefault(); if (bitePending) { if (!e.repeat) strike(); break; } if (!e.repeat && performance.now() - (UI.mgEndedAt || 0) > 1500) keyAction('allstop'); break;
     case 'Digit0': case 'Numpad0': keyAction('zero'); break;
     case 'KeyJ': Game.setSpeedHold(G.nav.holdKn === 2.5 ? 0 : 2.5); break;
     case 'KeyK': Game.setSpeedHold(G.nav.holdKn === 7 ? 0 : 7); break;

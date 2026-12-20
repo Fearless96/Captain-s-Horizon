@@ -513,7 +513,7 @@ export function openFishing() {
   const html = `<p>${g ? `You are in <b>${g.ground.name}</b> (${Math.round(g.w * 100)}% abundance). Species:</p><div class="fishgrid small">${Object.keys(g.ground.species).map(k => `<div class="fishcard">${fishTag(k, 34)}<div><b>${SPECIES[k].name}</b><br><small>${SPECIES[k].gear.map(x => GEAR[x].name).join(' · ')}</small></div></div>`).join('')}</div>` : 'Open ocean: pelagic species only. Find better grounds on the chart (green circles).</p><div class="fishgrid small">' + ['tuna','mahimahi','swordfish','marlin','squid'].map(k => `<div class="fishcard">${fishTag(k, 34)}<div><b>${SPECIES[k].name}</b></div></div>`).join('') + '</div>'}
   <div class="radio-btns">${st.gear.map(k => `<button data-gear="${k}"><b>${GEAR[k].name}</b><br><small>${GEAR[k].minKn ? `tow ${GEAR[k].minKn}–${GEAR[k].maxKn} kn` : `below ${GEAR[k].maxKn} kn`}${GEAR[k].bait ? ' · uses bait' : ''}</small></button>`).join('')}</div>
   ${st.t.op !== 'sail' ? `<h3>Fishing speed</h3><div class="radio-btns"><button data-act="hold25"><b>2,5 kn</b><br><small>rod fishing · trawling (J)</small></button><button data-act="hold7"><b>7 kn</b><br><small>trolling for pelagics (K)</small></button></div>` : ''}
-  <p class="hint">Rod fishing at low time compression is interactive: when a fish bites, press <kbd>B</kbd> and reel it in. Fish spoil without ice or refrigerated holds. Sell at any port's fish market.</p>`;
+  <p class="hint">Rod fishing at low time compression is interactive: when a fish bites, press <kbd>Space</kbd> (or <kbd>B</kbd>) to strike, then hold <kbd>Space</kbd> to reel it in. Only one fish can be on the line at a time. Fish spoil without ice or refrigerated holds. Sell at any port's fish market.</p>`;
   openModal('🎣 Fishing', html, { small: true, id: 'fishing' });
 }
 
@@ -551,7 +551,7 @@ export function openHelp() {
   <tr><td><kbd>T</kbd></td><td>Toggle: auxiliary engine / hybrid mode / auto-stoke</td></tr>
   <tr><td><kbd>Z</kbd></td><td>Autopilot (route or heading hold)</td></tr>
   <tr><td><kbd>F</kbd></td><td>Dock / open port services · <kbd>U</kbd> cast off</td></tr>
-  <tr><td><kbd>G</kbd></td><td>Fishing gear · <kbd>B</kbd> strike when a fish bites</td></tr>
+  <tr><td><kbd>G</kbd></td><td>Fishing gear · <kbd>Space</kbd> or <kbd>B</kbd> strike when a fish bites</td></tr>
   <tr><td><kbd>J</kbd> / <kbd>K</kbd></td><td>Hold 2,5 kn / 7 kn fishing speed (any throttle input cancels)</td></tr>
   <tr><td><kbd>R</kbd></td><td>Coastguard radio</td></tr>
   <tr><td><kbd>M</kbd> / <kbd>Tab</kbd></td><td>Chart (click a port to plot a route; right-click the sea for a waypoint)</td></tr>
