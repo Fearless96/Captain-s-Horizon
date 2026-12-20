@@ -45,12 +45,25 @@ uniform float uTime; uniform vec3 uCam; uniform vec3 uSunDir; uniform vec3 uSunC
 uniform vec3 uDeep; uniform vec3 uScatter; uniform vec3 uFogColor; uniform float uFogDensity; uniform float uDay; uniform float uHs; uniform float uRain;
 uniform vec4 uWake[48]; uniform int uWakeN; uniform float uWakeW;
 uniform sampler2D uShore; uniform vec4 uShoreRect; uniform vec3 uShallow;
+uniform float uHB[48]; uniform vec4 uHull; // uHull = (fwd.x, fwd.z, length, catamaran hull offset)
 varying vec3 vWorld; varying float vFoam; varying float vDist;
 float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1,311.7)))*43758.5453); }
 float noise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f); return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
 float fbm(vec2 p){ float v=0.0, a=0.5; for(int i=0;i<4;i++){ v+=a*noise(p); p*=2.03; a*=0.5; } return v; }
 void main(){
   #include <logdepthbuf_fragment>
+  // no water inside the hull: discard the ocean surface within the vessel's waterline footprint
+  if (uHull.z > 0.0) {
+    vec2 fw = uHull.xy, sb = vec2(-fw.y, fw.x);
+    float along = dot(vWorld.xz, fw), across = dot(vWorld.xz, sb);
+    float u = 0.5 + along / uHull.z;
+    if (u > 0.0 && u < 1.0) {
+      float fi = u * 47.0; int i0 = int(floor(fi)); int i1 = min(i0 + 1, 47);
+      float hb = mix(uHB[i0], uHB[i1], fract(fi));
+      float c = uHull.w > 0.0 ? min(abs(across - uHull.w), abs(across + uHull.w)) : abs(across);
+      if (c < hb) discard;
+    }
+  }
   vec2 p = vec2(vWorld.x, -vWorld.z);
   float d = vDist;
   // analytic normal
@@ -176,7 +189,7 @@ export class Renderer3D {
       uSky: { value: this.cubeRT.texture }, uDeep: { value: new THREE.Color(0.004, 0.03, 0.06) }, uScatter: { value: new THREE.Color(0.0, 0.12, 0.11) },
       uFogColor: { value: new THREE.Color(0.6, 0.7, 0.8) }, uFogDensity: { value: 0.00005 }, uDay: { value: 1 }, uHs: { value: 1 }, uRain: { value: 0 },
       uWake: { value: Array.from({ length: 48 }, () => new THREE.Vector4()) }, uWakeN: { value: 0 }, uWakeW: { value: 3 },
-      uShore: { value: null }, uShoreRect: { value: new THREE.Vector4(0, 0, 1, 0) }, uShallow: { value: new THREE.Color(0.05, 0.3, 0.28) },
+      uHB: { value: new Array(48).fill(0) }, uHull: { value: new THREE.Vector4(0, -1, 0, 0) }, uShore: { value: null }, uShoreRect: { value: new THREE.Vector4(0, 0, 1, 0) }, uShallow: { value: new THREE.Color(0.05, 0.3, 0.28) },
     };
     this.oceanMat = new THREE.ShaderMaterial({ uniforms: uni, vertexShader: OCEAN_VS, fragmentShader: OCEAN_FS, fog: false });
     this.ocean = new THREE.Mesh(this.radialGrid(240, 220, 0.6, 160000), this.oceanMat);
@@ -245,6 +258,9 @@ export class Renderer3D {
     this.cam.dist = Math.max(7, type.len * 1.15 + 5);
     this.oceanMat.uniforms.uWakeW.value = Math.max(0.6, type.beam * 0.55);
     this.wakePts = [];
+    const ud = this.shipModel.userData, ou = this.oceanMat.uniforms;
+    if (ud.foot) { ou.uHB.value = Array.from(ud.foot); ou.uHull.value.z = type.len; ou.uHull.value.w = ud.footCx || 0; } else ou.uHull.value.z = 0;
+    this.green = { t: 9, cool: 0, amt: 0 };
   }
   // floating origin moved by (de, dn) metres
   shiftOrigin(de, dn) {
@@ -283,7 +299,7 @@ export class Renderer3D {
     const u = this.oceanMat.uniforms;
     u.uSunDir.value.copy(sunVec).normalize(); u.uSunColor.value.copy(sunCol);
     u.uFogColor.value.copy(fogCol); u.uFogDensity.value = dens;
-    u.uDay.value = 0.08 + day * 0.92 * (1 - overcast * 0.4);
+    u.uDay.value = 0.08 + day * 0.92 * (1 - overcast * 0.4); this.dayLight = Math.min(1, u.uDay.value * 1.1);
     u.uHs.value = weather.hs; u.uRain.value = rain;
     // water colour by latitude (tropics turquoise, high latitudes steel-grey)
     const a = Math.abs(lat);
@@ -343,6 +359,7 @@ export class Renderer3D {
       r = step(m.roll, m.vr, targetRoll, kr, 0.12 / Math.max(0.5, rollK)); m.roll = r[0]; m.vr = r[1];
     }
     if (!isFinite(m.heave)) { m.heave = m.vh = m.pitch = m.vp = m.roll = m.vr = 0; }
+    this.oceanMat.uniforms.uHull.value.x = fwd[0]; this.oceanMat.uniforms.uHull.value.y = -fwd[1];
     const obj = this.shipRoot;
     obj.position.set(0, m.heave, 0);
     obj.rotation.set(0, 0, 0);
@@ -375,6 +392,38 @@ export class Renderer3D {
       for (const pp of ud.props || []) pp.rotation.y += nav.n * dt * 20;
       for (const o of ud.oars) o.rotation.y = Math.sin(performance.now() / 600) * 0.3 * Math.abs(nav.n);
       if (ud.foils) ud.foils.visible = true;
+      // green water: only when a wave actually rises above the bow
+      const gr = this.green || (this.green = { t: 9, cool: 0, amt: 0 });
+      gr.cool -= dt;
+      if (ud.greenWater) {
+        const hlb = L * 0.44;
+        const bowWave = sample(hlb, 0);
+        const bowDeck = m.heave + (ud.bowTop ?? 1) * Math.cos(m.pitch) + hlb * Math.sin(m.pitch);
+        // stagnation run-up of the bow wave plus relative bow motion when plunging into a sea
+        const runup = Math.max(0, nav.u) ** 2 / 19.6 * 1.1 + Math.max(0, -(m.vh + m.vp * hlb)) * 0.35;
+        const over = bowWave + runup - bowDeck;
+        if (over > 0.02 && gr.cool <= 0) {
+          gr.t = 0; gr.cool = 2.2; gr.amt = clamp(over / Math.max(0.3, (ud.bowTop ?? 1) * 0.5) + 0.35, 0.35, 1);
+          this.emitGreen = (this.emitGreen || 0) + 1;
+          // heavy spray burst over the stem
+          const n = Math.min(40, 10 + Math.ceil(over * 25));
+          for (let i = 0; i < n; i++) {
+            const k = this.sprayIdx++ % this.sprayN, side = Math.random() * 2 - 1;
+            const bx = fwd[0] * hlb + stb[0] * side * B * 0.3, bn = fwd[1] * hlb + stb[1] * side * B * 0.3;
+            this.sprayPos.set([bx, bowDeck + 0.2, -bn], k * 3);
+            const v = 1 + Math.random() * 3;
+            this.sprayVel.set([stb[0] * side * v - fwd[0] * Math.abs(nav.u) * 0.3, 2 + Math.random() * 4 + over * 3, -(stb[1] * side * v) + fwd[1] * Math.abs(nav.u) * 0.3], k * 3);
+            this.sprayLife[k] = 1.6;
+          }
+        }
+        gr.t += dt;
+        const dur = 1.8 + L * 0.01;
+        const prog = gr.t / dur;
+        const gw = ud.greenWater, gu = gw.material.uniforms;
+        gw.visible = prog < 1;
+        gu.uProg.value = clamp(prog, 0, 1); gu.uAmt.value = gr.amt; gu.uTime.value = performance.now() / 1000;
+        gu.uLight.value = this.dayLight ?? 1;
+      }
     }
     // spray physics
     for (let k = 0; k < this.sprayN; k++) {

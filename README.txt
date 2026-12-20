@@ -10,6 +10,7 @@ Saves are stored in your Windows user profile; use Pause -> Export save for a fi
 CONTROLS
   W / S ............ throttle up/down, or engine telegraph up/down on big ships
   A / D ............ rudder,  X = centre rudder,  Space = all stop
+  0 ................ throttle to 0% (engines idle, sails stay set)
   1 / 2 ............ sails: lower / hoist     (twin-engine boats: port lever)
   3 / 4 ............ sails: sheet in / out    (twin-engine boats: starboard lever)
   Q / E ............ bow thruster / pods sideways (if fitted)

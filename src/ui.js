@@ -167,6 +167,7 @@ function buildControls(st, s) {
   h += `<div class="rudder"><div class="rd-label">Rudder <small>A / D · X centre</small></div><div class="rd-track"><div class="rd-zero"></div><div class="rd-cmd"></div><div class="rd-act"></div></div></div>`;
   h += `<div class="ctl-buttons">
     <button data-act="ap" title="Z">Autopilot</button>
+    <button data-act="zero" title="0 — engines/throttle to 0% (sails stay set)">Throttle 0%</button>
     <button data-act="stop" title="Space">All stop</button>
     ${op === 'sailaux' ? '<button data-act="aux" title="T">Engine on/off</button>' : ''}
     ${op === 'hybrid' ? '<button data-act="hyb" title="T">Diesel/Electric</button>' : ''}
@@ -410,6 +411,7 @@ export function setControl(id, v) {
 const actions = {
   ap: () => emit('key', 'autopilot'),
   stop: () => emit('key', 'allstop'),
+  zero: () => emit('key', 'zero'),
   aux: () => emit('key', 'toggle'),
   hyb: () => emit('key', 'toggle'),
   autostoke: () => { G.nav.autoStoke = !G.nav.autoStoke; toast(`Automatic stoking ${G.nav.autoStoke ? 'ON (chief engineer, uses ~12% more coal)' : 'OFF — you control the stoking rate'}.`, 'info'); },
@@ -519,7 +521,7 @@ export function openHelp() {
   openModal('🧭 Captain\'s handbook', `<div class="cols2"><div><h3>Helm</h3><table class="tbl small keys">
   <tr><td><kbd>W</kbd>/<kbd>S</kbd></td><td>Throttle / stroke rate / engine telegraph</td></tr>
   <tr><td><kbd>A</kbd>/<kbd>D</kbd></td><td>Rudder port / starboard (holds position) · <kbd>X</kbd> centre</td></tr>
-  <tr><td><kbd>Space</kbd></td><td>All stop</td></tr>
+  <tr><td><kbd>0</kbd></td><td>Throttle to 0% (engines idle, sails stay set)</td></tr><tr><td><kbd>Space</kbd></td><td>All stop (engines and sails)</td></tr>
   <tr><td><kbd>Q</kbd>/<kbd>E</kbd></td><td>Bow thrusters / pods sideways (if fitted)</td></tr>
   <tr><td><kbd>1</kbd>–<kbd>4</kbd></td><td>Vessel-specific: sail set & sheets, twin throttles, boiler stoking</td></tr>
   <tr><td><kbd>T</kbd></td><td>Toggle: auxiliary engine / hybrid mode / auto-stoke</td></tr>

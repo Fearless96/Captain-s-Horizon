@@ -165,3 +165,6 @@ h3 { margin: 14px 0 6px; color: #9fdcf5; font-size: 14px; text-transform: upperc
 .mg { background: var(--bg2); border: 2px solid var(--acc); border-radius: 12px; padding: 18px 24px; text-align: center; }
 .mg canvas { border-radius: 8px; display: block; margin: 8px auto; }
 @media (max-width: 1300px) { #instruments .readouts { display: none; } #incidents { width: 320px; } }
+
+#chartBar .sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 4px; }
+#chart.plotting { cursor: crosshair; }

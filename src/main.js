@@ -1,5 +1,6 @@
 import { BOATS } from './data/boats.js';
 import * as FL from './fineland.js';
+import { makeHuman } from './humans.js';
 import { initWorld, world } from './world.js';
 import * as Game from './game.js';
 import { G, on, emit, toast, ship, stats } from './game.js';
@@ -14,7 +15,7 @@ import { fishingGroundAt } from './world.js';
 import { catchRates, GEAR } from './economy.js';
 import { SPECIES, OPEN_OCEAN_SPECIES } from './data/geo.js';
 import { KN, DEG, clamp } from './util.js';
-import { PORT_BY_ID } from './data/ports.js';
+import { PORT_BY_ID, PORTS } from './data/ports.js';
 
 const $ = s => document.querySelector(s);
 let r3d, chart, mini, audio = new Audio();
@@ -127,7 +128,7 @@ function frame(now) {
     r3d.updateCamera(dt);
     r3d.render();
   } else {
-    chart.draw(G, { navOff: false });
+    chart.draw(G, { navOff: false, planInfo: cachedPlanInfo, planSpeedKn: stats().maxKn * 0.8 });
   }
   if (running) {
     hudT -= dt;
@@ -209,6 +210,7 @@ function keyAction(k) {
       toast(nav.route ? 'Route autopilot engaged. Use + / − for time compression.' : `Heading-hold autopilot engaged at ${Math.round(nav.heading)}°.`, 'good');
       return;
     }
+    case 'zero': if (usesTelegraph(op)) nav.tele = TELE_STOP; else { nav.nCmd = 0; nav.twinL = nav.twinR = 0; } toast('Throttle 0%.', 'info'); return;
     case 'allstop': if (usesTelegraph(op)) nav.tele = TELE_STOP; else { nav.nCmd = 0; nav.twinL = nav.twinR = 0; } if (st.t.sail) nav.sailSet = 0; return;
     case 'toggle':
       if (op === 'sailaux') { nav.auxOn = !nav.auxOn; if (!nav.auxOn) nav.nCmd = 0; toast(`Auxiliary engine ${nav.auxOn ? 'started' : 'stopped'}.`, 'info'); }
@@ -225,6 +227,10 @@ window.addEventListener('keydown', e => {
   audio.init();
   if (!running) { if (e.code === 'Escape') closeModal(); return; }
   if (e.code === 'Escape' || e.code === 'KeyP') { e.preventDefault(); if (modalOpen()) closeModal(); else openPause(); return; }
+  if (view === 'chart' && chart.plotting && !modalOpen()) {
+    if (e.code === 'Enter' || e.code === 'NumpadEnter') { e.preventDefault(); if (Game.followPlan()) setPlotMode(false); return; }
+    if (e.code === 'Backspace') { e.preventDefault(); if (G.plan && G.plan.pts.length) { G.plan.pts.pop(); G.plan.dest = null; planVersion(); } return; }
+  }
   if (modalOpen()) { if (e.code === 'KeyF' && UI.modal === 'port') closeModal(); if (e.code === 'KeyR' && UI.modal === 'radio') closeModal(); if (e.code === 'KeyI' && UI.modal === 'ship') closeModal(); return; }
   const nav = G.nav, st = stats(), op = st.t.op;
   switch (e.code) {
@@ -232,6 +238,7 @@ window.addEventListener('keydown', e => {
     case 'KeyS': if (usesTelegraph(op)) nav.tele = Math.max(0, nav.tele - 1); break;
     case 'KeyX': nav.rudderCmd = 0; break;
     case 'Space': e.preventDefault(); keyAction('allstop'); break;
+    case 'Digit0': case 'Numpad0': keyAction('zero'); break;
     case 'KeyZ': keyAction('autopilot'); break;
     case 'KeyT': keyAction('toggle'); break;
     case 'KeyF': if (G.docked) openPort('office'); else { const c = Game.dockingCandidate(); if (c) Game.dock(c.p.id); else toast('No harbour nearby. Plot a route on the chart (M).', 'info'); } break;
@@ -270,6 +277,10 @@ document.addEventListener('click', e => {
   else if (a === 'skip') { if (!G.nav.route) { toast('Plot a route on the chart first.', 'info'); return; } if (!G.nav.autopilot) keyAction('autopilot'); G.compression = Game.maxCompression() >= 1000 ? 1000 : Game.maxCompression(); }
   else if (a.startsWith('layer:')) { const k = a.slice(6); chart.layers[k] = !chart.layers[k]; b.classList.toggle('on', chart.layers[k]); }
   else if (a === 'center') chart.follow = true;
+  else if (a === 'plot') setPlotMode(!chart.plotting);
+  else if (a === 'undo') { if (G.plan && G.plan.pts.length) { G.plan.pts.pop(); G.plan.dest = null; planVersion(); } }
+  else if (a === 'follow') { if (Game.followPlan()) { setPlotMode(false); } }
+  else if (a === 'clearplan') { G.plan = { pts: [], dest: null }; planVersion(); }
   else if (a === 'clearroute') { G.nav.route = null; if (G.nav.autopilot) G.nav.autopilot = false; }
 });
 
@@ -284,29 +295,56 @@ window.addEventListener('mousemove', e => {
   else { r3d.cam.yaw += dx * 0.005; r3d.cam.pitch = clamp(r3d.cam.pitch + dy * 0.004, 0.02, 1.4); }
 });
 $('#c3d').addEventListener('wheel', e => { r3d.cam.dist = clamp(r3d.cam.dist * (1 + Math.sign(e.deltaY) * 0.1), 3, 4000); }, { passive: true });
-// chart mouse
+// chart mouse — panning, port popups and the route-plotting tool
 const cc = $('#chart');
 let cdrag = null;
-cc.addEventListener('mousedown', e => { cdrag = { x: e.clientX, y: e.clientY, moved: false }; });
+const planVersion = () => { G.planV = (G.planV || 0) + 1; planCache = null; };
+let planCache = null;
+const cachedPlanInfo = () => {
+  const key = G.planV + ':' + G.nav.lat.toFixed(2) + ',' + G.nav.lon.toFixed(2) + ':' + !!G.docked;
+  if (!planCache || planCache.key !== key) planCache = { key, info: Game.planInfo() };
+  return planCache.info;
+};
+function setPlotMode(on) {
+  chart.plotting = on;
+  $('#chart').classList.toggle('plotting', on);
+  document.querySelectorAll('[data-top="plot"]').forEach(b => b.classList.toggle('on', on));
+  if (on) { if (!G.plan) G.plan = { pts: [], dest: null }; toast('Route plotting: click the sea to add waypoints, drag a waypoint to move it, click a port to finish there. Then press ▶ Follow route (Enter).', 'info'); }
+}
+const cxy = e => [e.offsetX * devicePixelRatio, e.offsetY * devicePixelRatio];
+cc.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  const [x, y] = cxy(e);
+  const wi = chart.plotting ? chart.waypointAt(G, x, y) : -1;
+  cdrag = { x: e.clientX, y: e.clientY, moved: false, wp: wi };
+});
 cc.addEventListener('mousemove', e => {
-  chart.hover = [e.offsetX * devicePixelRatio, e.offsetY * devicePixelRatio];
+  chart.hover = cxy(e);
   if (!cdrag) return;
   const dx = e.clientX - cdrag.x, dy = e.clientY - cdrag.y;
   if (Math.abs(dx) + Math.abs(dy) > 3) cdrag.moved = true;
-  if (cdrag.moved) { chart.follow = false; chart.cLon -= dx * devicePixelRatio / chart.zoom; chart.cLat += dy * devicePixelRatio / chart.zoom; cdrag.x = e.clientX; cdrag.y = e.clientY; }
+  if (!cdrag.moved) return;
+  if (cdrag.wp >= 0) { const [la, lo] = chart.toLatLon(...cxy(e)); G.plan.pts[cdrag.wp] = [la, lo]; if (cdrag.wp === G.plan.pts.length - 1) G.plan.dest = null; planVersion(); return; }
+  chart.follow = false; chart.cLon -= dx * devicePixelRatio / (chart.zoom * chart.kx); chart.cLat += dy * devicePixelRatio / chart.zoom; cdrag.x = e.clientX; cdrag.y = e.clientY;
 });
 cc.addEventListener('mouseup', e => {
   if (cdrag && !cdrag.moved) {
-    const p = chart.portAt(e.offsetX * devicePixelRatio, e.offsetY * devicePixelRatio);
-    if (p) portPopup(p, e.clientX, e.clientY); else $('#chartPopup').classList.add('hidden');
+    const [x, y] = cxy(e);
+    const p = chart.portAt(x, y, chart.plotting ? 8 : 14);
+    if (chart.plotting) {
+      if (cdrag.wp >= 0) { /* click on a waypoint: nothing */ }
+      else if (p) { G.plan.pts.push([p.alat, p.alon]); G.plan.dest = p.id; planVersion(); toast(`Route ends at ${p.name}. Press ▶ Follow route (Enter) to engage the autopilot.`, 'info'); }
+      else { if (G.plan.dest) { G.plan.dest = null; } G.plan.pts.push(chart.toLatLon(x, y)); planVersion(); }
+    } else if (p) portPopup(p, e.clientX, e.clientY); else $('#chartPopup').classList.add('hidden');
   }
   cdrag = null;
 });
 cc.addEventListener('mouseleave', () => { chart.hover = null; cdrag = null; });
 cc.addEventListener('contextmenu', e => {
   e.preventDefault();
+  if (chart.plotting) { const wi = chart.waypointAt(G, ...cxy(e)); if (wi >= 0) { G.plan.pts.splice(wi, 1); if (wi === G.plan.pts.length) G.plan.dest = null; planVersion(); } return; }
   if (G.docked) { toast('Cast off first (U).', 'warn'); return; }
-  const [la, lo] = chart.toLatLon(e.offsetX * devicePixelRatio, e.offsetY * devicePixelRatio);
+  const [la, lo] = chart.toLatLon(...cxy(e));
   Game.plotRoute(la, lo, null);
 });
 cc.addEventListener('wheel', e => {
@@ -323,4 +361,4 @@ $('#importFile').addEventListener('change', async e => {
 document.querySelector('#modal .pclose').addEventListener('click', () => closeModal());
 
 boot().catch(err => { console.error(err); $('#loadText').textContent = 'Error: ' + err.message; });
-window.__game = { Game, get G() { return G; }, world, get r3d() { return r3d; }, createShip, UI: UIm, BOATS, FL };
+window.__game = { Game, get G() { return G; }, world, get r3d() { return r3d; }, createShip, UI: UIm, BOATS, FL, PORTS, makeHuman, get chart() { return chart; } };

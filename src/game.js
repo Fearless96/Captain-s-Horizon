@@ -4,8 +4,8 @@ import { PORTS, PORT_BY_ID } from './data/ports.js';
 import { LANDMARKS, SPECIES, OPEN_OCEAN_SPECIES } from './data/geo.js';
 import { BOATS, BOAT_BY_ID } from './data/boats.js';
 import { SUPPLIES, UPGRADE_BY_ID } from './data/items.js';
-import { world, weatherAt, currentAt, isHardLand, isLand, maskAt, updateWeather, seedStorms, canalAt, piracyZoneAt, fishingGroundAt, sunPosition, planRoute, planRouteFull, nearestWater, distToLandKm } from './world.js';
-import { fine, updateNavTile, sdfAt } from './fineland.js';
+import { world, weatherAt, currentAt, isHardLand, isLand, maskAt, updateWeather, seedStorms, canalAt, piracyZoneAt, fishingGroundAt, sunPosition, planRoute, planRouteFull, nearestWater, distToLandKm, lineClear } from './world.js';
+import { fine, updateNavTile, sdfAt, fineLegClear } from './fineland.js';
 import { createShip, createNav, shipStats, shipType, stepShip, integrateMotion, runAutopilot, cargoLoadFrac, paxCount, fishKg, cargoTons, shipValue, TELE_STOP, usesTelegraph } from './ship.js';
 import { INCIDENTS, incidentContext, combinedEffects, sevName } from './incidents.js';
 import { generateMissions, missionBlocker, catchRates, GEAR, crewWagePerDay, dockFee, fishPrice, supplyPrice, fuelPrice, fmtKg } from './economy.js';
@@ -60,6 +60,7 @@ export function sampleEnv() {
   const nearLand = G.envCache && G.envCache.landKm != null && G.time - G.envCache.landT < 600 ? G.envCache.landKm : distToLandKm(nav.lat, nav.lon, 25);
   const shelter = clamp(0.35 + nearLand / 25 * 0.65, 0.35, 1);
   const env = { windSpeed: w.speed, windFrom: w.from, windU: w.u, windV: w.v, hs: Math.max(0.15, w.hs * shelter), waveFrom: w.from, curU: cu, curV: cv, rain: w.rain, fog: w.fog, cloud: w.cloud, storm: w.storm, sunEl: sun.el, sunAz: sun.az, landKm: nearLand };
+  if (G.debugSea) { env.hs = G.debugSea.hs; if (G.debugSea.from != null) env.waveFrom = G.debugSea.from; } // testing hook
   G.envCache = Object.assign(G.envCache || {}, { landKm: nearLand, landT: G.envCache && G.time - G.envCache.landT < 600 ? G.envCache.landT : G.time });
   return env;
 }
@@ -584,14 +585,15 @@ export function dock(portId, forced = false) {
   const s = ship(), st = stats(), t = st.t;
   const p = PORT_BY_ID[portId];
   if (!forced && Math.abs(G.nav.u) > 2.5 * KN) { toast('Too fast to come alongside — slow below 2.5 knots.', 'warn'); return false; }
-  if (!forced && p.size === 1 && t.len > 160) { toast(`${p.name} is too small for a ${Math.round(t.len)} m ship. Anchor off & use a larger port.`, 'warn'); return false; }
+  // every harbour can resupply you: ships too big for the quay anchor off and are served by tenders and a bunker barge
+  const offshore = p.size === 1 && t.len > 160;
   G.docked = portId; s.port = portId;
   G.nav.u = 0; G.nav.v = 0; G.nav.r = 0; G.nav.n = 0; G.nav.nCmd = 0; G.nav.tele = TELE_STOP; G.nav.twinL = G.nav.twinR = 0; G.nav.autopilot = false; G.nav.route = null; G.nav.sailSet = 0; G.nav.lateral = 0;
   G.nav.lat = p.alat; G.nav.lon = p.alon;
   G.fishing = null;
   const fee = dockFee(t);
   G.money -= fee;
-  toast(`⚓ Docked at ${p.name}, ${p.country}. Harbour dues ${money(fee)}.`, 'info');
+  toast(offshore ? `⚓ Anchored off ${p.name} — too big for the quay, so tenders and a bunker barge bring fuel and supplies out to you. Harbour dues ${money(fee)}.` : `⚓ Docked at ${p.name}, ${p.country}. Harbour dues ${money(fee)}.`, 'info');
   G.compression = 1;
   // port-resolved incidents
   G.incidents = G.incidents.filter(i => { if (i.portResolve || ['stowaway', 'foilstrike', 'aground', 'mob', 'medical', 'injury', 'foodpoison', 'seasick', 'piracy'].includes(i.id)) { if (i.id === 'stowaway') toast('Stowaway handed over to the immigration authorities.', 'info'); if (['medical', 'injury', 'foodpoison'].includes(i.id)) toast('Patients transferred to the port hospital.', 'info'); return false; } return true; });
@@ -815,6 +817,53 @@ export function plotRoute(lat, lon, portId) {
   const st = stats();
   const hours = r.distanceKm / (st.maxKn * 0.8 * 1.852);
   toast(`Route plotted: ${fmtNum(r.distanceKm / 1.852)} nm (~${fmtDur(hours)} at ${Math.round(st.maxKn * 0.8)} kn).${st.routeAP ? ' Press Z to engage the route autopilot.' : ' (Your boat has no route autopilot — steer along the yellow line, or buy a GPS chartplotter.)'}`, 'info');
+  return r;
+}
+
+// ---------------- hand-plotted routes (waypoints placed on the chart) ----------------
+// A leg is safe when it is clear of the coarse land mask and stays off the detailed 1:10m coastline.
+export function legClear(a, b) { return lineClear(a, b) && fineLegClear(a, b, 0.15); }
+export function planInfo(plan = G.plan) {
+  if (!plan || !plan.pts.length) return null;
+  const nav = G.nav, all = [[nav.lat, nav.lon], ...plan.pts];
+  const legs = [];
+  let km = 0;
+  for (let i = 1; i < all.length; i++) { const d = distKm(all[i - 1][0], all[i - 1][1], all[i][0], all[i][1]); km += d; legs.push({ km: d, brg: bearing(all[i - 1][0], all[i - 1][1], all[i][0], all[i][1]), ok: i === 1 && G.docked ? true : legClear(all[i - 1], all[i]) }); }
+  return { legs, km };
+}
+export function followPlan() {
+  const nav = G.nav, plan = G.plan;
+  if (!plan || !plan.pts.length) { toast('Click on the chart to place waypoints first.', 'info'); return null; }
+  if (G.docked) { toast('Cast off first (U) — your plotted route is kept and you can follow it once under way.', 'warn'); return null; }
+  let from = null;
+  for (const p of PORTS) if (p.approach && distKm(nav.lat, nav.lon, p.alat, p.alon) < 1.5) { from = p; break; }
+  const to = plan.dest ? PORT_BY_ID[plan.dest] : null;
+  const wps = plan.pts.slice();
+  if (to) wps[wps.length - 1] = [to.alat, to.alon];
+  const pts = [[nav.lat, nav.lon]];
+  let fixed = 0;
+  for (let i = 0; i < wps.length; i++) {
+    const a = pts[pts.length - 1], b = wps[i];
+    const first = i === 0, last = i === wps.length - 1;
+    if ((first && from) || (last && to) || !legClear(a, b)) {
+      // harbour approaches, or a leg that would cross land: let the pathfinder find the sea way between these two waypoints
+      const r = (first && from) || (last && to) ? planRouteFull(a[0], a[1], b[0], b[1], first ? from : null, last ? to : null) : planRoute(a[0], a[1], b[0], b[1]);
+      if (r && r.pts.length > 1) { if (!((first && from) || (last && to)) ) fixed++; for (let k = 1; k < r.pts.length; k++) pts.push(r.pts[k]); continue; }
+    }
+    pts.push(b);
+  }
+  const distanceKm = pts.reduce((acc, p, i) => i ? acc + distKm(pts[i - 1][0], pts[i - 1][1], p[0], p[1]) : 0, 0);
+  const r = { pts, distanceKm, dest: plan.dest || null, plotted: true };
+  nav.route = r; nav.routeIdx = 0;
+  const st = stats();
+  if (!st.routeAP) { toast(`Route set: ${fmtNum(distanceKm / 1.852)} nm. Your boat has no route autopilot — steer along the line, or buy a GPS chartplotter.`, 'warn'); return r; }
+  if (G.incidents.some(i => i.id === 'blackout') && st.t.len > 6) { toast('Route set, but the autopilot has no electrical power.', 'warn'); return r; }
+  nav.autopilot = true; nav.apHeading = nav.heading;
+  if (usesTelegraph(st.t.op)) { if (nav.tele <= TELE_STOP) nav.tele = TELE_STOP + 3; }
+  else if (st.t.op === 'twin') { if (nav.twinL <= 0.05 && nav.twinR <= 0.05) nav.twinL = nav.twinR = 0.6; }
+  else if (!['sail', 'oar'].includes(st.t.op) && nav.nCmd <= 0.05) nav.nCmd = 0.6;
+  const hours = distanceKm / (st.maxKn * 0.8 * 1.852);
+  toast(`Autopilot following your route: ${wps.length} waypoint${wps.length > 1 ? 's' : ''}, ${fmtNum(distanceKm / 1.852)} nm (~${fmtDur(hours)}).${fixed ? ` ${fixed} leg${fixed > 1 ? 's' : ''} crossed land and ${fixed > 1 ? 'were' : 'was'} routed around it.` : ''}`, 'good');
   return r;
 }
 
