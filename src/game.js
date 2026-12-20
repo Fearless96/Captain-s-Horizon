@@ -92,6 +92,7 @@ export function tick(dt, env) {
     sailCap: fx.sailCap, steerLock: fx.steerLock, scram: fx.scram, loadFrac: cargoLoadFrac(s),
   };
   if (fx.noFoil) nav.foiling = false;
+  if (nav.holdKn) speedHold(nav, st, dt);
   const prop = stepShip(s, nav, env, dt, ctx);
   if (fx.noFoil) nav.foiling = false;
   G._prop = prop;
@@ -588,7 +589,7 @@ export function dock(portId, forced = false) {
   // every harbour can resupply you: ships too big for the quay anchor off and are served by tenders and a bunker barge
   const offshore = p.size === 1 && t.len > 160;
   G.docked = portId; s.port = portId;
-  G.nav.u = 0; G.nav.v = 0; G.nav.r = 0; G.nav.n = 0; G.nav.nCmd = 0; G.nav.tele = TELE_STOP; G.nav.twinL = G.nav.twinR = 0; G.nav.autopilot = false; G.nav.route = null; G.nav.sailSet = 0; G.nav.lateral = 0;
+  G.nav.u = 0; G.nav.v = 0; G.nav.r = 0; G.nav.n = 0; G.nav.nCmd = 0; G.nav.tele = TELE_STOP; G.nav.twinL = G.nav.twinR = 0; G.nav.holdKn = 0; G.nav.holdCmd = null; G.nav.autopilot = false; G.nav.route = null; G.nav.sailSet = 0; G.nav.lateral = 0;
   G.nav.lat = p.alat; G.nav.lon = p.alon;
   G.fishing = null;
   const fee = dockFee(t);
@@ -729,6 +730,36 @@ function dockedTick(hours) {
   missionDeadlines();
 }
 
+// ---------------- speed hold (fishing cruise control) ----------------
+// Holds speed through the water by trimming the throttle/levers/telegraph rpm.
+export function setSpeedHold(kn) {
+  const nav = G.nav, st = stats(), op = st.t.op;
+  if (!kn) { if (nav.holdKn) toast('Speed hold off.', 'info'); nav.holdKn = 0; nav.holdCmd = null; return; }
+  if (G.docked) { toast('Cast off first.', 'warn'); return; }
+  if (op === 'sail') { toast('Speed hold needs an engine — trim the sails instead.', 'warn'); return; }
+  if (kn > st.maxKn * 0.98) { toast(`This vessel can't make ${kn} kn (max ${Math.round(st.maxKn)} kn).`, 'warn'); return; }
+  nav.holdKn = kn; nav.holdI = 0; nav.holdShort = 0; nav.holdWarned = false;
+  if (usesTelegraph(op) && nav.tele < TELE_STOP) nav.tele = TELE_STOP;
+  toast(`Speed hold: ${String(kn).replace('.', ',')} kn${G.fishing ? ' — gear stays fishing' : ''}. Any throttle input cancels it.`, 'good');
+}
+export function cancelSpeedHold() { const nav = G.nav; if (nav.holdKn) { nav.holdKn = 0; nav.holdCmd = null; toast('Speed hold off — manual throttle.', 'info'); } }
+function speedHold(nav, st, dt) {
+  const op = st.t.op, Vmax = Math.max(0.5, st.maxKn * KN);
+  const tgt = nav.holdKn * KN, err = tgt - nav.u;
+  let ff = tgt / Vmax;
+  if (op === 'oar') ff = ff * ff; else if (op === 'sailaux') ff /= 0.75; else if (op === 'hydrofoil') ff /= 0.62;
+  // gains scale with the hull's speed time constant so big ships don't hunt around the set point
+  const tau = Math.max(2, st.t.tau || 10);
+  nav.holdI = clamp((nav.holdI || 0) + err / Vmax * dt * 0.6 / (tau + 15), -0.5, 0.8);
+  const cmd = clamp(ff + nav.holdI + err / Vmax * 0.6 / (1 + tau / 8), 0, 1);
+  // tell the skipper once if the engine can't reach the set speed
+  if (cmd >= 0.999 && err > 0.3 * KN) { nav.holdShort = (nav.holdShort || 0) + dt; if (nav.holdShort > 180 && !nav.holdWarned) { nav.holdWarned = true; toast(`Engine flat out — this vessel only makes ${(nav.u / KN).toFixed(1).replace('.', ',')} kn under power.`, 'warn'); } }
+  else nav.holdShort = 0;
+  if (usesTelegraph(op)) nav.holdCmd = cmd;
+  else if (op === 'twin') nav.twinL = nav.twinR = cmd;
+  else { nav.nCmd = cmd; if (op === 'sailaux') nav.auxOn = true; }
+}
+
 // ---------------- fishing ----------------
 export function fishingAllowed(gear) {
   const s = ship(), st = stats(), nav = G.nav;
@@ -754,14 +785,15 @@ function fishingTick(hours, env, st, s, nav) {
   if (fx.noFish) return;
   const gear = G.fishing.gear, g = GEAR[gear];
   const kn = Math.abs(nav.u) / KN;
-  let speedOK = gear === 'trawl' ? (kn >= g.minKn && kn <= g.maxKn) : kn <= (g.troll || g.maxKn);
+  const tol = 0.35; // speed-hold hovers around its set point
+  let speedOK = gear === 'trawl' ? (kn >= g.minKn - tol && kn <= g.maxKn + tol) : kn <= (g.troll || g.maxKn) + tol;
   if (!speedOK) { if (!G.warned.fishspeed || G.time - G.warned.fishspeed > 900) { G.warned.fishspeed = G.time; toast(gear === 'trawl' ? `Trawl speed must be ${g.minKn}–${g.maxKn} kn (now ${kn.toFixed(1)}).` : `Too fast for ${g.name.toLowerCase()} (max ${g.troll || g.maxKn} kn).`, 'warn'); } return; }
   if (gear === 'rod' && G.compression <= 10) return; // interactive bites handled by the UI
   const ground = fishingGroundAt(nav.lat, nav.lon);
   const { species, kgPerHour } = catchRates(gear, ground, OPEN_OCEAN_SPECIES, st);
   const day = clamp((env.sunEl + 10) / 20, 0.5, 1.15);
   const silent = st.t.op === 'electric' || st.t.op === 'oar' || st.t.sail ? 1.15 : 1;
-  const trolling = gear === 'rod' && kn > g.maxKn ? 0.7 : 1;
+  const trolling = gear === 'rod' && kn > g.maxKn + tol ? 0.7 : 1;
   let kg = kgPerHour * hours * day * silent * trolling * (0.6 + s.crewSkill * 0.8) * (0.6 + Math.random() * 0.8);
   const room = st.t.fishHold - fishKg(s);
   if (room <= 0) { if (!G.warned.hold) { G.warned.hold = true; toast('Fish hold is full! Head to port to sell your catch.', 'warn'); requestSlow(1); } return; }

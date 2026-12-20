@@ -273,7 +273,7 @@ export function stepShip(s, nav, env, dt, ctx) {
       break;
     }
     case 'telegraph': case 'lng': case 'nuclear': case 'steam': case 'paddle': {
-      let cmd = TELE[nav.tele].v;
+      let cmd = nav.holdKn && nav.holdCmd != null ? nav.holdCmd : TELE[nav.tele].v;
       // engine must stop & restart to reverse (air start)
       if (cmd !== 0 && Math.sign(cmd) !== Math.sign(nav.n) && Math.abs(nav.n) > 0.04) { nav.startDelay = op === 'telegraph' || op === 'lng' ? 25 : 12; cmd = 0; out.status = 'Engine stopping before reversal…'; }
       else if (nav.startDelay > 0) { nav.startDelay -= dt; cmd = 0; out.status = 'Starting engine (compressed air)…'; }

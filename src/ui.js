@@ -173,6 +173,7 @@ function buildControls(st, s) {
     ${op === 'hybrid' ? '<button data-act="hyb" title="T">Diesel/Electric</button>' : ''}
     ${st.thruster ? '<button data-act="thl" title="Q">◀ Thruster</button><button data-act="thr" title="E">Thruster ▶</button>' : ''}
     ${st.gear.length ? '<button data-act="fish" title="G">Fishing</button>' : ''}
+    ${op !== 'sail' ? '<button data-act="hold25" title="J — hold 2,5 knots (rod fishing / trawling)">2,5 kn</button><button data-act="hold7" title="K — hold 7 knots (trolling)">7 kn</button>' : ''}
   </div>`;
   $('#controls').innerHTML = h;
 }
@@ -203,6 +204,8 @@ function updateControls(env, st, s, nav) {
   const rd = $('.rd-cmd'), ra = $('.rd-act');
   if (rd) { rd.style.left = `${50 + nav.rudderCmd * 50}%`; ra.style.left = `${50 + nav.rudder * 50}%`; }
   const ap = document.querySelector('[data-act="ap"]'); if (ap) ap.classList.toggle('on', nav.autopilot);
+  const h25 = document.querySelector('[data-act="hold25"]'); if (h25) h25.classList.toggle('on', nav.holdKn === 2.5);
+  const h7 = document.querySelector('[data-act="hold7"]'); if (h7) h7.classList.toggle('on', nav.holdKn === 7);
 }
 function drawBoiler(p) {
   const cv = $('#boilerGauge'); if (!cv) return; const g = cv.getContext('2d');
@@ -383,7 +386,7 @@ document.addEventListener('click', e => {
   if (d.info) { boatInfo(d.info); return; }
   if (d.inc) { Game.incidentAction(d.inc, d.opt); incKey = ''; return; }
   if (d.cg) { radioCall(d.cg); return; }
-  if (d.tele != null) { G.nav.tele = +d.tele; return; }
+  if (d.tele != null) { Game.cancelSpeedHold(); G.nav.tele = +d.tele; return; }
   if (d.slot) { slotAction(d.mode, d.slot); return; }
   if (d.gear) { closeModal(); Game.startFishing(d.gear); return; }
   if (d.act) actions[d.act]?.(b);
@@ -403,6 +406,7 @@ document.addEventListener('mousedown', e => {
 });
 export function setControl(id, v) {
   const nav = G.nav;
+  if ((id === 'n' || id === 'twinL' || id === 'twinR') && nav.holdKn) Game.cancelSpeedHold();
   if (id === 'n') { nav.nCmd = v; if (stats().t.op === 'sailaux' && v !== 0) nav.auxOn = true; }
   else if (id === 'twinL') nav.twinL = v; else if (id === 'twinR') nav.twinR = v;
   else if (id === 'sailSet') nav.sailSet = v; else if (id === 'sheet') nav.sheet = v;
@@ -418,6 +422,8 @@ const actions = {
   thl: () => { G.nav.lateral = Math.max(-1, G.nav.lateral - 0.25); },
   thr: () => { G.nav.lateral = Math.min(1, G.nav.lateral + 0.25); },
   fish: () => openFishing(),
+  hold25: () => { Game.setSpeedHold(G.nav.holdKn === 2.5 ? 0 : 2.5); if (UI.modal === 'fishing') closeModal(); },
+  hold7: () => { Game.setSpeedHold(G.nav.holdKn === 7 ? 0 : 7); if (UI.modal === 'fishing') closeModal(); },
   insure: () => { const s = ship(); s.insured = !s.insured; toast(s.insured ? 'Vessel insured.' : 'Insurance cancelled.', 'info'); refreshPort(); },
   sellfish: () => { Game.sellFish(G.docked); refreshPort(); },
   service: () => { const s = ship(), t = stats().t, st = stats(); const c = Math.round(t.price * 0.004 + 150); if (G.money >= c) { G.money -= c; s.sinceService = 0; s.lube = st.lubeCap; s.cond.propulsion = Math.min(100, s.cond.propulsion + 6); s.cond.electrical = Math.min(100, s.cond.electrical + 3); emit('skipTime', (3 + t.len / 20) * 3600); toast('Engine serviced.', 'good'); } else toast('Not enough money.', 'warn'); refreshPort(); },
@@ -489,6 +495,7 @@ export function openFishing() {
   const g = fishingGroundAt(G.nav.lat, G.nav.lon);
   const html = `<p>${g ? `You are in <b>${g.ground.name}</b> (${Math.round(g.w * 100)}% abundance). Species: ${Object.keys(g.ground.species).map(k => SPECIES[k].name).join(', ')}.` : 'Open ocean: pelagic species only (tuna, mahi-mahi, swordfish, marlin, squid). Find better grounds on the chart (green circles).'}</p>
   <div class="radio-btns">${st.gear.map(k => `<button data-gear="${k}"><b>${GEAR[k].name}</b><br><small>${GEAR[k].minKn ? `tow ${GEAR[k].minKn}–${GEAR[k].maxKn} kn` : `below ${GEAR[k].maxKn} kn`}${GEAR[k].bait ? ' · uses bait' : ''}</small></button>`).join('')}</div>
+  ${st.t.op !== 'sail' ? `<h3>Fishing speed</h3><div class="radio-btns"><button data-act="hold25"><b>2,5 kn</b><br><small>rod fishing · trawling (J)</small></button><button data-act="hold7"><b>7 kn</b><br><small>trolling for pelagics (K)</small></button></div>` : ''}
   <p class="hint">Rod fishing at low time compression is interactive: when a fish bites, press <kbd>B</kbd> and reel it in. Fish spoil without ice or refrigerated holds. Sell at any port's fish market.</p>`;
   openModal('🎣 Fishing', html, { small: true, id: 'fishing' });
 }
@@ -528,6 +535,7 @@ export function openHelp() {
   <tr><td><kbd>Z</kbd></td><td>Autopilot (route or heading hold)</td></tr>
   <tr><td><kbd>F</kbd></td><td>Dock / open port services · <kbd>U</kbd> cast off</td></tr>
   <tr><td><kbd>G</kbd></td><td>Fishing gear · <kbd>B</kbd> strike when a fish bites</td></tr>
+  <tr><td><kbd>J</kbd> / <kbd>K</kbd></td><td>Hold 2,5 kn / 7 kn fishing speed (any throttle input cancels)</td></tr>
   <tr><td><kbd>R</kbd></td><td>Coastguard radio</td></tr>
   <tr><td><kbd>M</kbd> / <kbd>Tab</kbd></td><td>Chart (click a port to plot a route; right-click the sea for a waypoint)</td></tr>
   <tr><td><kbd>+</kbd>/<kbd>-</kbd></td><td>Time compression 1× – 5000×</td></tr>
@@ -549,7 +557,8 @@ export function openLog() {
 on('minigame', mg => startMinigame(mg));
 export function startMinigame({ game, sev, title, onDone, fish }) {
   const ov = $('#minigame'); ov.classList.remove('hidden');
-  G.paused = true;
+  // reeling in a fish happens underway: the ship keeps its speed and course meanwhile
+  const pausedHere = game !== 'reel' && !G.paused; if (pausedHere) G.paused = true;
   const st = { game, sev, onDone, fish, score: 0, fails: 0, t: 0, pos: 0, dir: 1, seq: [], idx: 0, hold: false, val: 0.5, needle: 0.5, timer: 0, done: false, line: 0, tension: 0.3 };
   const need = game === 'timing' ? 3 : game === 'sequence' ? 4 + sev : 1;
   st.need = need;
@@ -561,7 +570,7 @@ export function startMinigame({ game, sev, title, onDone, fish }) {
   $('#mgGiveUp').onclick = () => finish(false);
   UI.mg = st;
   let last = performance.now();
-  const finish = ok => { if (st.done) return; st.done = true; ov.classList.add('hidden'); UI.mg = null; G.paused = false; onDone(ok); };
+  const finish = ok => { if (st.done) return; st.done = true; ov.classList.add('hidden'); UI.mg = null; UI.mgEndedAt = performance.now(); if (pausedHere) G.paused = false; onDone(ok); };
   st.finish = finish;
   const loop = now => {
     if (st.done) return;

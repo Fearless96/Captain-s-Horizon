@@ -346,17 +346,24 @@ export class Renderer3D {
     const targetHeave = foil ? 1.6 + hC * 0.2 : hC + planing * type.draft * 0.3 - extra.flood * type.draft * 0.6;
     const targetPitch = Math.atan2(hBow - hSt, 2 * hl) * (foil ? 0.2 : 1) - planing * 0.06 - (nav.u / (type.maxKn * 0.514 + 0.1)) * 0.01;
     const rollK = extra.rollMul;
-    const targetRoll = Math.atan2(hP - hS, 2 * hb) * rollK * (foil ? 0.2 : 1) - nav.r * DEG * Math.abs(nav.u) * 0.25 * (type.len < 20 ? -1 : 1) + (extra.heel || 0) * DEG + (extra.list || 0) * DEG;
+    // heel in a turn from centripetal acceleration (a = u·r): small planing boats lean into the
+    // turn, displacement ships heel outward. Capped so a hard-over turn never looks like a capsize.
+    const small = type.len < 20;
+    const aC = nav.r * DEG * Math.abs(nav.u);
+    const turnMax = (small ? 18 : type.len < 60 ? 9 : 6) * DEG;
+    const turnHeel = turnMax * Math.tanh(Math.atan(aC / 9.81 * (small ? 1.1 : 0.7)) / turnMax);
+    const seaRoll = clamp(Math.atan2(hP - hS, 2 * hb) * rollK * (foil ? 0.2 : 1), -0.45, 0.45);
+    const targetRoll = clamp(seaRoll + turnHeel * (small ? 1 : -1) + (extra.heel || 0) * DEG + (extra.list || 0) * DEG, -0.75, 0.75);
     // spring-damper with natural periods scaled by size
     const Th = 1.2 + Math.sqrt(L) * 0.35, Tr = 1.5 + Math.sqrt(B) * 1.6;
     const kh = (2 * Math.PI / Th) ** 2, kr = (2 * Math.PI / Tr) ** 2;
-    const step = (x, v, target, k, z) => { const a = k * (target - x) - 2 * z * Math.sqrt(k) * v; v += a * dt; x += v * dt; return [x, v]; };
     const sub = Math.max(1, Math.ceil(dt / 0.02)); const sdt = dt / sub;
-    for (let i = 0; i < sub; i++) {
+    const step = (x, v, target, k, z) => { const a = k * (target - x) - 2 * z * Math.sqrt(k) * v; v += a * sdt; x += v * sdt; return [x, v]; };
+        for (let i = 0; i < sub; i++) {
       let r;
       r = step(m.heave, m.vh, targetHeave, kh, 0.55); m.heave = r[0]; m.vh = r[1];
       r = step(m.pitch, m.vp, targetPitch, kh * 1.2, 0.6); m.pitch = r[0]; m.vp = r[1];
-      r = step(m.roll, m.vr, targetRoll, kr, 0.12 / Math.max(0.5, rollK)); m.roll = r[0]; m.vr = r[1];
+      r = step(m.roll, m.vr, targetRoll, kr, 0.22 / Math.max(0.5, rollK)); m.vr = r[1]; m.roll = clamp(r[0], -0.8, 0.8); r[0] = m.roll; m.roll = r[0]; m.vr = r[1];
     }
     if (!isFinite(m.heave)) { m.heave = m.vh = m.pitch = m.vp = m.roll = m.vr = 0; }
     this.oceanMat.uniforms.uHull.value.x = fwd[0]; this.oceanMat.uniforms.uHull.value.y = -fwd[1];

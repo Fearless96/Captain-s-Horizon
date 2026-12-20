@@ -144,7 +144,7 @@ function frame(now) {
 let biteTimer = 0, bitePending = null;
 function rodFishing(dt) {
   if (!G.fishing || G.fishing.gear !== 'rod' || G.compression > 10 || G.docked) { bitePending = null; $('#bite').classList.add('hidden'); return; }
-  if (Math.abs(G.nav.u) / KN > GEAR.rod.troll) return;
+  if (Math.abs(G.nav.u) / KN > GEAR.rod.troll + 0.35) return;
   if (bitePending) { bitePending.t -= dt; if (bitePending.t <= 0) { bitePending = null; $('#bite').classList.add('hidden'); toast('The fish spat the hook…', 'info'); } return; }
   const st = stats();
   const g = fishingGroundAt(G.nav.lat, G.nav.lon);
@@ -182,6 +182,7 @@ function handleHeldKeys(dt) {
   if (!usesTelegraph(op)) {
     const k = op === 'twin' ? null : 'nCmd';
     const lo = op === 'oar' ? -0.6 : op === 'sailaux' ? -0.5 : -1;
+    if ((keys.KeyW || keys.KeyS) && G.nav.holdKn) Game.cancelSpeedHold();
     if (keys.KeyW) { if (op === 'twin') { nav.twinL = clamp(nav.twinL + rate, -1, 1); nav.twinR = clamp(nav.twinR + rate, -1, 1); } else { nav.nCmd = clamp(nav.nCmd + rate, lo, 1); if (op === 'sailaux') nav.auxOn = true; } }
     if (keys.KeyS) { if (op === 'twin') { nav.twinL = clamp(nav.twinL - rate, -1, 1); nav.twinR = clamp(nav.twinR - rate, -1, 1); } else nav.nCmd = clamp(nav.nCmd - rate, lo, 1); }
     if (Math.abs(nav.nCmd) < 0.02 && !keys.KeyW && !keys.KeyS) nav.nCmd = 0;
@@ -189,6 +190,7 @@ function handleHeldKeys(dt) {
   const rr = dt * (st.t.len > 100 ? 0.5 : 1.2);
   if (keys.KeyA) { nav.rudderCmd = clamp(nav.rudderCmd - rr, -1, 1); if (nav.autopilot && !nav.route) nav.autopilot = false; }
   if (keys.KeyD) { nav.rudderCmd = clamp(nav.rudderCmd + rr, -1, 1); if (nav.autopilot && !nav.route) nav.autopilot = false; }
+  if ((keys.Digit1 || keys.Digit2 || keys.Digit3 || keys.Digit4) && op === 'twin' && G.nav.holdKn) Game.cancelSpeedHold();
   if (keys.Digit1) { if (op === 'twin') nav.twinL = clamp(nav.twinL - rate, -1, 1); else if (st.t.sail) nav.sailSet = clamp(nav.sailSet - rate * 0.6, 0, 1); else if (op === 'steam' || op === 'paddle') { nav.autoStoke = false; nav.stoke = clamp(nav.stoke - rate * 0.5, 0, 1); } }
   if (keys.Digit2) { if (op === 'twin') nav.twinL = clamp(nav.twinL + rate, -1, 1); else if (st.t.sail) nav.sailSet = clamp(nav.sailSet + rate * 0.6, 0, 1); else if (op === 'steam' || op === 'paddle') { nav.autoStoke = false; nav.stoke = clamp(nav.stoke + rate * 0.5, 0, 1); } }
   if (keys.Digit3) { if (op === 'twin') nav.twinR = clamp(nav.twinR - rate, -1, 1); else if (st.t.sail) nav.sheet = clamp(nav.sheet - rate * 0.5, 0, 1); }
@@ -210,8 +212,8 @@ function keyAction(k) {
       toast(nav.route ? 'Route autopilot engaged. Use + / − for time compression.' : `Heading-hold autopilot engaged at ${Math.round(nav.heading)}°.`, 'good');
       return;
     }
-    case 'zero': if (usesTelegraph(op)) nav.tele = TELE_STOP; else { nav.nCmd = 0; nav.twinL = nav.twinR = 0; } toast('Throttle 0%.', 'info'); return;
-    case 'allstop': if (usesTelegraph(op)) nav.tele = TELE_STOP; else { nav.nCmd = 0; nav.twinL = nav.twinR = 0; } if (st.t.sail) nav.sailSet = 0; return;
+    case 'zero': Game.cancelSpeedHold(); if (usesTelegraph(op)) nav.tele = TELE_STOP; else { nav.nCmd = 0; nav.twinL = nav.twinR = 0; } toast('Throttle 0%.', 'info'); return;
+    case 'allstop': Game.cancelSpeedHold(); if (usesTelegraph(op)) nav.tele = TELE_STOP; else { nav.nCmd = 0; nav.twinL = nav.twinR = 0; } if (st.t.sail) nav.sailSet = 0; return;
     case 'toggle':
       if (op === 'sailaux') { nav.auxOn = !nav.auxOn; if (!nav.auxOn) nav.nCmd = 0; toast(`Auxiliary engine ${nav.auxOn ? 'started' : 'stopped'}.`, 'info'); }
       else if (op === 'hybrid') { nav.hybridMode = nav.hybridMode === 'E' ? 'D' : 'E'; toast(`Switched to ${nav.hybridMode === 'E' ? 'battery-electric' : 'diesel'} mode.`, 'info'); }
@@ -234,11 +236,13 @@ window.addEventListener('keydown', e => {
   if (modalOpen()) { if (e.code === 'KeyF' && UI.modal === 'port') closeModal(); if (e.code === 'KeyR' && UI.modal === 'radio') closeModal(); if (e.code === 'KeyI' && UI.modal === 'ship') closeModal(); return; }
   const nav = G.nav, st = stats(), op = st.t.op;
   switch (e.code) {
-    case 'KeyW': if (usesTelegraph(op)) nav.tele = Math.min(TELE.length - 1, nav.tele + 1); break;
-    case 'KeyS': if (usesTelegraph(op)) nav.tele = Math.max(0, nav.tele - 1); break;
+    case 'KeyW': if (usesTelegraph(op)) { Game.cancelSpeedHold(); } if (usesTelegraph(op)) nav.tele = Math.min(TELE.length - 1, nav.tele + 1); break;
+    case 'KeyS': if (usesTelegraph(op)) { Game.cancelSpeedHold(); } if (usesTelegraph(op)) nav.tele = Math.max(0, nav.tele - 1); break;
     case 'KeyX': nav.rudderCmd = 0; break;
-    case 'Space': e.preventDefault(); keyAction('allstop'); break;
+    case 'Space': e.preventDefault(); if (!e.repeat && performance.now() - (UI.mgEndedAt || 0) > 1500) keyAction('allstop'); break;
     case 'Digit0': case 'Numpad0': keyAction('zero'); break;
+    case 'KeyJ': Game.setSpeedHold(G.nav.holdKn === 2.5 ? 0 : 2.5); break;
+    case 'KeyK': Game.setSpeedHold(G.nav.holdKn === 7 ? 0 : 7); break;
     case 'KeyZ': keyAction('autopilot'); break;
     case 'KeyT': keyAction('toggle'); break;
     case 'KeyF': if (G.docked) openPort('office'); else { const c = Game.dockingCandidate(); if (c) Game.dock(c.p.id); else toast('No harbour nearby. Plot a route on the chart (M).', 'info'); } break;
