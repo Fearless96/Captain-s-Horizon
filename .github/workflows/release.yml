@@ -1,0 +1,43 @@
+# Every push to main builds the game and publishes a GitHub release.
+# Installed copies of the game check the latest release at start-up and update themselves.
+name: Build & release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Version
+        id: ver
+        run: |
+          BASE=$(node -p "require('./package.json').version.split('.').slice(0,2).join('.')")
+          echo "version=$BASE.${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+      - name: Build game
+        run: node scripts/build.mjs "${{ steps.ver.outputs.version }}"
+      - name: Package Windows build
+        run: scripts/package-win.sh "${{ steps.ver.outputs.version }}"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          git log -1 --pretty=%B > notes.txt
+          gh release create "v$V" --title "Captain's Horizon $V" --notes-file notes.txt --latest \
+            dist/CaptainsHorizon-win64.zip app/game.bundle.js app/index.html app/style.css app/version.json

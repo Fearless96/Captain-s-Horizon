@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Captain's Horizon</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="c3d"></canvas>
+<canvas id="chart" class="hidden"></canvas>
+<div id="chartBar" class="hidden">
+  <b>Nautical chart</b>
+  <button data-top="layer:currents" class="small on">Currents</button>
+  <button data-top="layer:wind" class="small">Wind</button>
+  <button data-top="layer:storms" class="small on">Storms</button>
+  <button data-top="layer:fishing" class="small on">Fishing grounds</button>
+  <button data-top="layer:landmarks" class="small on">Landmarks</button>
+  <button data-top="layer:piracy" class="small on">Piracy zones</button>
+  <button data-top="center" class="small">Centre on ship</button>
+  <button data-top="clearroute" class="small">Clear route</button>
+  <button data-top="skip" class="small accent">⏩ Skip to arrival</button>
+  <span class="hint">Click a port to plot a route · right-click the sea for a waypoint · wheel to zoom · drag to pan · M to close</span>
+</div>
+<div id="chartPopup" class="hidden"></div>
+
+<div id="hud" class="hidden">
+  <div id="topbar">
+    <div class="tb-group"><span id="t-ship"></span><span id="t-loc"></span></div>
+    <div class="tb-group"><span id="t-date"></span><span id="t-time"></span></div>
+    <div class="tb-group time">
+      <button data-top="slower" title="Slower (-)">⏪</button><span id="t-comp">1×</span><button data-top="faster" title="Faster (+)">⏩</button>
+      <button data-top="pause" title="Pause (P/Esc)">⏸</button>
+    </div>
+    <div class="tb-group"><span id="t-money"></span><span id="t-rep"></span></div>
+    <div class="tb-group btns">
+      <button data-top="chart" title="Chart (M)">🗺️ Chart</button>
+      <button data-top="port" title="Port / dock (F)">⚓ Port</button>
+      <button data-top="castoff" title="Cast off (U)">⛵ Cast off</button>
+      <button data-top="ship" title="Vessel (I)">📋 Vessel</button>
+      <button data-top="radio" title="Radio (R)">📻 Radio</button>
+      <button data-top="log" title="Log (L)">📜</button>
+      <button data-top="help" title="Help (H)">❔</button>
+    </div>
+  </div>
+  <div id="instruments">
+    <canvas id="compass" width="190" height="190"></canvas>
+    <div class="readouts">
+      <div><label>SOG</label><b id="i-sog">0.0</b><small>kn</small></div>
+      <div><label>STW</label><b id="i-stw">0.0</b><small>kn</small></div>
+      <div><label>HDG</label><b id="i-hdg">000°</b></div>
+      <div><label>COG</label><b id="i-cog">000°</b></div>
+      <div class="wide"><label>Wind</label><span id="i-wind"></span></div>
+      <div class="wide"><label>Sea</label><span id="i-sea"></span></div>
+      <div class="wide"><label>Current</label><span id="i-cur"></span></div>
+      <div class="wide"><label>Weather</label><span id="i-wx"></span></div>
+    </div>
+    <div id="gauges"></div>
+  </div>
+  <div id="controls"></div>
+  <div id="incidents"></div>
+  <canvas id="minimap" title="Click for chart"></canvas>
+  <div id="prompt"></div>
+  <div id="statusline"></div>
+  <div id="bite" class="hidden"></div>
+</div>
+<div id="toasts"></div>
+<div id="menu" class="hidden"></div>
+<div id="modal" class="hidden"><div class="panel"><div class="phead"><div class="ptitle"></div><button class="pclose">✕</button></div><div class="pbody"></div></div></div>
+<div id="minigame" class="hidden"></div>
+<div id="loading"><div class="ld"><h1>Captain's Horizon</h1><div class="spinner"></div><p id="loadText">Loading…</p></div></div>
+<input type="file" id="importFile" accept=".json" class="hidden">
+<script src="game.bundle.js"></script>
+</body>
+</html>

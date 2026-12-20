@@ -1,0 +1,5 @@
+node_modules
+dist/
+app/game.bundle.js
+app/version.json
+*.zip
