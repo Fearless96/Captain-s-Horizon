@@ -16,7 +16,7 @@ export let G = null;
 const listeners = {};
 export function on(ev, fn) { (listeners[ev] ||= []).push(fn); }
 export function emit(ev, ...a) { (listeners[ev] || []).forEach(f => f(...a)); }
-export const toast = (msg, kind = 'info') => { emit('toast', msg, kind); if (G) { G.log.unshift({ t: G.time, msg, kind }); if (G.log.length > 200) G.log.length = 200; } };
+export const toast = (msg, kind = 'info', pic) => { emit('toast', msg, kind, pic); if (G) { G.log.unshift({ t: G.time, msg, kind }); if (G.log.length > 200) G.log.length = 200; } };
 
 export const COMPRESSION = [1, 2, 5, 10, 25, 100, 250, 1000, 2500, 5000];
 
@@ -149,7 +149,7 @@ export function tick(dt, env) {
     s.engineHours += hours; s.sinceService += hours;
     if (s.lube < st.lubeCap * 0.12 && !G.incidents.some(i => i.id === 'lowoil')) spawnIncident('lowoil', 2);
   }
-  if (st.solar && env.sunEl > 5 && st.battery > 0) s.battery = Math.min(st.battery, s.battery + st.battery * 0.01 * hours * Math.sin(env.sunEl * DEG));
+  if (st.solar && env.sunEl > 5 && st.battery > 0) s.battery = Math.min(st.battery, s.battery + st.battery * 0.01 * st.solarMul * hours * Math.sin(env.sunEl * DEG));
   if (t.op === 'oar' || absN > 0.02 || nav.sailSet > 0) s.crewSkill = Math.min(0.95, s.crewSkill + hours * 0.0004);
   const people = s.crew + paxCount(s) + 1;
   s.inv.provisions = Math.max(0, s.inv.provisions - people * hours / 24);
@@ -288,7 +288,7 @@ export function spawnIncident(id, sev = 1) {
   d.init?.(inc);
   const st = stats();
   // fixed fire suppression
-  if ((id === 'fire') && st.firesys && Math.random() < 0.85) { toast('🔥 Engine-room fire detected — the fixed suppression system knocked it down automatically.', 'good'); dmg('propulsion', 3); return null; }
+  if ((id === 'fire') && st.firesys && Math.random() < st.fireKnock) { toast('🔥 Engine-room fire detected — the fixed suppression system knocked it down automatically.', 'good'); dmg('propulsion', 3); return null; }
   G.incidents.push(inc);
   G.stats.incidents++;
   toast(`${d.icon} ${d.name} (${sevName(sev)})`, sev >= 3 ? 'bad' : 'warn');
@@ -653,7 +653,7 @@ export function payout(m, s) {
   let mult = 1;
   const late = Math.max(0, (G.time - m.deadline) / 3600);
   if (late > 0) mult *= Math.max(0.3, 1 - late / 72);
-  if (m.type === 'pax' || m.type === 'charter') { const g = s.pax.find(p => p.missionId === m.id); const sat = g ? g.sat : 50; mult *= 0.45 + 0.55 * sat / 100; if (shipStats(s).luxury) mult *= 1.15; }
+  if (m.type === 'pax' || m.type === 'charter') { const g = s.pax.find(p => p.missionId === m.id); const sat = g ? g.sat : 50; mult *= 0.45 + 0.55 * sat / 100; mult *= shipStats(s).luxuryMul; }
   if (m.type === 'cargo') { const c = s.cargo.find(c => c.missionId === m.id); mult *= 1 - (c?.damage || 0) / 100; }
   mult *= 1 + clamp(G.captain.rep, -100, 500) / 1000;
   return { amount: Math.round(m.reward * mult), late };
@@ -766,7 +766,8 @@ export function fishingAllowed(gear) {
   if (G.docked) return 'Cast off first.';
   if (!st.gear.includes(gear)) return 'This vessel lacks that gear.';
   const g = GEAR[gear];
-  if (g.minCrew && s.crew < g.minCrew) return `Needs at least ${g.minCrew} crew.`;
+  const minCrew = g.minCrew ? (st.t.len < 18 ? 2 : g.minCrew) : 0;
+  if (minCrew && s.crew < minCrew) return `Needs at least ${minCrew} crew.`;
   if (g.bait && s.inv.bait <= 0) return 'No bait on board.';
   return null;
 }

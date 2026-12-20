@@ -253,12 +253,21 @@ function hullGeometry(o) {
       if (side > 0) idx.push(a, b, a + 1, b, b + 1, a + 1); else idx.push(a, a + 1, b, b, a + 1, b + 1);
     }
   }
-  // transom
-  const tBase = pos.length / 3; const s0 = secs[0];
-  const cy = s0.reduce((a, p) => a + p[1], 0) / s0.length;
-  pos.push(0, cy, L / 2 + rakeZ(0, cy)); uv.push(0, (cy + D) / H);
-  for (const side of [-1, 1]) for (let j = 0; j <= NV; j++) { const [x, y] = s0[j]; pos.push(side * x, y, L / 2 + rakeZ(0, y)); uv.push(0.002, (y + D) / H); }
-  for (let j = 0; j < NV; j++) { idx.push(tBase, tBase + 1 + j + 1, tBase + 1 + j); idx.push(tBase, tBase + 2 + NV + j, tBase + 2 + NV + j + 1); }
+  // transom: horizontal strips between matching port/starboard section points, so the stern
+  // plate is closed from keel to deck edge. An outward (aft-facing) and an inward face are built
+  // from separate vertices so both light correctly (the inside shows in open cockpits).
+  const s0 = secs[0];
+  for (const face of [1, -1]) {
+    const tb = pos.length / 3;
+    for (let j = 0; j <= NV; j++) {
+      const [x, y] = s0[j], z = L / 2 + rakeZ(0, y) + face * 0.002;
+      pos.push(-x, y, z, x, y, z); uv.push(0.002, (y + D) / H, 0.002, (y + D) / H);
+    }
+    for (let j = 0; j < NV; j++) {
+      const a = tb + j * 2, b = a + 2; // a: port j, a+1: stbd j, b: port j+1, b+1: stbd j+1
+      if (face > 0) idx.push(a, a + 1, b, a + 1, b + 1, b); else idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));

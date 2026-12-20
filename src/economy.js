@@ -148,7 +148,7 @@ export function catchRates(gear, ground, openOcean, st) {
   for (const sp in src) { if (SPECIES[sp].gear.includes(gear)) species[sp] = src[sp] * w; }
   const scale = gear === 'rod' ? 1 : clamp(st.t.fishHold / 20000, 0.04, 30);
   const total = Object.values(species).reduce((a, b) => a + b, 0);
-  return { species, kgPerHour: GEAR[gear].base * scale * total * (st.sonar ? 1.4 : 1) };
+  return { species, kgPerHour: GEAR[gear].base * scale * total * st.sonarMul * (st.gearMul ? st.gearMul(gear) : 1) };
 }
 
 export function shipsForSale(portId, t) {

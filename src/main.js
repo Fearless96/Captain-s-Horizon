@@ -107,7 +107,7 @@ function frame(now) {
     advanceWaves(dt, de, dn);
     if (running) {
       autosaveT += dt;
-      if (autosaveT > 180 && !G.sinking) { autosaveT = 0; Game.saveGame('autosave', `Autosave — ${G.captain.name}, ${Game.fmtDate(G.time)}`); }
+      if (autosaveT > 900 && !G.sinking) { autosaveT = 0; Game.saveGame('autosave', `Autosave — ${G.captain.name}, ${Game.fmtDate(G.time)}`); }
       rodFishing(dt);
     }
   }
@@ -151,7 +151,7 @@ function rodFishing(dt) {
   const { species } = catchRates('rod', g, OPEN_OCEAN_SPECIES, st);
   const tot = Object.values(species).reduce((a, b) => a + b, 0);
   if (!tot) return;
-  biteTimer += dt * G.compression * (st.sonar ? 1.4 : 1) * Math.min(2, tot);
+  biteTimer += dt * G.compression * st.sonarMul * st.gearMul('rod') * Math.min(2, tot);
   if (biteTimer > 25 + Math.random() * 60) {
     biteTimer = 0;
     let x = Math.random() * tot, sp = Object.keys(species)[0];
@@ -169,7 +169,7 @@ function strike() {
   const b = bitePending; bitePending = null; $('#bite').classList.add('hidden');
   const strength = clamp(Math.log10(b.w + 1) / 2.4, 0.1, 1.1);
   startMinigame({ game: 'reel', sev: 1, title: `Something big is pulling! (${SPECIES[b.sp].name}?)`, fish: { name: SPECIES[b.sp].name, strength }, onDone: ok => {
-    if (ok) { const s = ship(), st = stats(); const room = st.t.fishHold - Object.values(s.fish).reduce((a, c) => a + c, 0); if (room < b.w) { toast('No room left in the fish hold — released.', 'warn'); return; } Game.addFish(s, b.sp, b.w); G.fishing.caught += b.w; G.stats.fishKg += b.w; s.inv.bait = Math.max(0, s.inv.bait - 0.3); toast(`🐟 Landed a ${b.w.toFixed(1)} kg ${SPECIES[b.sp].name}!`, 'good'); audio.chime(); }
+    if (ok) { const s = ship(), st = stats(); const room = st.t.fishHold - Object.values(s.fish).reduce((a, c) => a + c, 0); if (room < b.w) { toast('No room left in the fish hold — released.', 'warn'); return; } Game.addFish(s, b.sp, b.w); G.fishing.caught += b.w; G.stats.fishKg += b.w; s.inv.bait = Math.max(0, s.inv.bait - 0.3); toast(`Landed a ${b.w.toFixed(1)} kg ${SPECIES[b.sp].name}!`, 'good', b.sp); audio.chime(); }
     else toast('It got away!', 'info');
   } });
 }

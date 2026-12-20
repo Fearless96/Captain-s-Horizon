@@ -3,9 +3,10 @@ import * as Game from './game.js';
 import { G, ship, stats, toast, emit, on } from './game.js';
 import { PORTS, PORT_BY_ID } from './data/ports.js';
 import { BOATS, CLASSES, OPS, TRAITS, BOAT_BY_ID } from './data/boats.js';
-import { SUPPLIES, UPGRADES, PAINT, FLAGS, FUEL_UNITS } from './data/items.js';
+import { SUPPLIES, UPGRADES, PAINT, FLAGS, FUEL_UNITS, upgradeCost } from './data/items.js';
 import { SPECIES, LANDMARKS } from './data/geo.js';
-import { COMPONENTS, condLabel, TELE, TELE_STOP, usesTelegraph, createShip, shipStats, paxCount, fishKg, cargoTons, shipValue, shipType } from './ship.js';
+import { fishTag } from './fishart.js';
+import { COMPONENTS, condLabel, TELE, TELE_STOP, usesTelegraph, createShip, shipStats, paxCount, fishKg, cargoTons, shipValue, shipType, upLevel } from './ship.js';
 import { INCIDENTS, sevName, combinedEffects } from './incidents.js';
 import { shipsForSale, crewWagePerDay, fmtKg, GEAR, missionBlocker, CARGO_BY_ID } from './economy.js';
 import { KN, DEG, money, fmtNum, fmtLat, fmtLon, esc, clamp, distKm, bearing } from './util.js';
@@ -16,9 +17,9 @@ const el = (tag, attrs = {}, html = '') => { const e = document.createElement(ta
 export const UI = { modal: null, tab: null, view: '3d', controlsKey: '', mg: null, radioLog: [] };
 
 // ---------- toasts ----------
-on('toast', (msg, kind) => {
+on('toast', (msg, kind, pic) => {
   const box = $('#toasts');
-  const t = el('div', { class: 'toast ' + kind }, esc(msg));
+  const t = el('div', { class: 'toast ' + kind + (pic ? ' withpic' : '') }, (pic && SPECIES[pic] ? fishTag(pic, 30) : '') + esc(msg));
   box.prepend(t);
   setTimeout(() => t.classList.add('fade'), 6500);
   setTimeout(() => t.remove(), 7600);
@@ -276,15 +277,21 @@ function portTab(tab, p) {
       const fuelRow = t.fuelType === 'none' ? '<p>This vessel uses no fuel.</p>' : t.fuelType === 'nuclear' ? '<p>Nuclear core: refuelling every few years — nothing to buy.</p>' : t.op === 'electric' ? `<p>Battery charged from shore power while moored: ${Math.round(s.battery / st.battery * 100)}%.</p>` :
         `<div class="buyrow"><div><b>${t.fuelType === 'coal' ? 'Bunker coal' : t.fuelType === 'lng' ? 'LNG' : t.fuelType === 'petrol' ? 'Petrol' : 'Marine diesel'}</b> — ${fmtNum(s.fuel, 1)} / ${fmtNum(st.fuelCap, 1)} ${FUEL_UNITS[t.fuelType]} · ${money(fp)}/${FUEL_UNITS[t.fuelType]}</div><button data-fuel="fill">Fill up (${money(Math.max(0, st.fuelCap - s.fuel) * fp)})</button> <button data-fuel="half">+25%</button></div>`;
       const sup = SUPPLIES.map(it => { const pr = Game.supplyPrice(p.id, G.time, it.id); const q = [1, 5, 25, 100]; return `<div class="buyrow"><div><b>${it.name}</b> <small>${esc(it.desc)}</small><br>On board: <b>${fmtNum(s.inv[it.id], it.id === 'provisions' || it.id === 'lube' ? 0 : 1)}</b> ${it.unit} · ${money(pr)} each</div><div>${q.map(n => `<button class="small" data-buy="${it.id}" data-q="${n}">+${n}</button>`).join('')}${it.id === 'provisions' ? ` <button class="small" data-buy="provisions" data-q="${Math.ceil((s.crew + t.pax + 1) * 14)}">+2 weeks full</button>` : ''}${it.id === 'lube' ? ` <button class="small" data-buy="lube" data-q="${Math.ceil(st.lubeCap)}">+1 tank</button>` : ''}</div></div>`; }).join('');
-      const ups = UPGRADES.filter(u => u.compat(t)).map(u => { const has = s.upgrades.includes(u.id); const pr = u.price(t); return `<div class="buyrow ${has ? 'owned' : ''}"><div><b>${u.name}</b> <span class="pill">${u.cat}</span><br><small>${esc(u.desc)}</small></div><div>${has ? '<span class="good">Installed ✓</span>' : `<button data-up="${u.id}">Install ${money(pr)}</button>`}</div></div>`; }).join('');
+      const ups = UPGRADES.filter(u => u.compat(t) || upLevel(s, u.id) > 0).map(u => {
+        const lvl = upLevel(s, u.id), max = u.lv ? u.lv.length : 1, maxed = lvl >= max, pr = upgradeCost(u, t, lvl + 1);
+        const pips = u.lv ? `<span class="lvpips">${u.lv.map((_, i) => `<i class="${i < lvl ? 'on' : ''}"></i>`).join('')}</span> <small>Level ${lvl}/${max}</small>` : '';
+        const cur = u.lv && lvl > 0 ? `<br><small class="good">Now: ${esc(u.lv[lvl - 1])}</small>` : '';
+        const next = u.lv && !maxed ? `<br><small>${lvl ? 'Next' : 'Level 1'}: ${esc(u.lv[lvl])}</small>` : '';
+        const label = lvl === 0 ? 'Install' : `Upgrade to level ${lvl + 1}`;
+        return `<div class="buyrow ${maxed ? 'owned' : ''}"><div><b>${u.name}</b> <span class="pill">${u.cat}</span> ${pips}<br><small>${esc(u.desc)}</small>${cur}${next}</div><div>${maxed ? `<span class="good">${max > 1 ? 'Max level ✓' : 'Installed ✓'}</span>` : `<button data-up="${u.id}">${label} ${money(pr)}</button>`}</div></div>`; }).join('');
       return head + `<div class="cols2"><div><h3>⛽ Fuel</h3>${fuelRow}<h3>📦 Supplies</h3>${sup}</div><div><h3>⚙️ Upgrades for this vessel</h3>${ups || '<p>No upgrades available for this vessel.</p>'}</div></div>`;
     }
     case 'fish': {
       const sp = Object.entries(s.fish).filter(([, kg]) => kg > 0.5);
       const total = sp.reduce((a, [k, kg]) => a + kg * Game.fishPrice(p.id, G.time, k) * (0.15 + 0.85 * s.fishFresh), 0);
-      const prices = Object.keys(SPECIES).map(k => `<tr><td>${SPECIES[k].name}</td><td>${money(Game.fishPrice(p.id, G.time, k))}/kg</td><td>${SPECIES[k].gear.join(', ')}</td></tr>`).join('');
-      return head + `<h3>Your catch</h3>${sp.length ? `<table class="tbl"><tr><th>Species</th><th>Weight</th><th>Price here</th></tr>${sp.map(([k, kg]) => `<tr><td>${SPECIES[k].name}</td><td>${fmtKg(kg)}</td><td>${money(Game.fishPrice(p.id, G.time, k))}/kg</td></tr>`).join('')}</table><p>Freshness: <b>${Math.round(s.fishFresh * 100)}%</b>${st.reefer ? ' (refrigerated)' : ''}</p><button data-act="sellfish">Sell catch (~${money(total)})</button>` : '<p>Your fish hold is empty.</p>'}
-      <h3>Today's fish prices</h3><table class="tbl small"><tr><th>Species</th><th>Price</th><th>Caught with</th></tr>${prices}</table>`;
+      const prices = Object.keys(SPECIES).map(k => `<div class="fishcard">${fishTag(k, 46)}<div><b>${SPECIES[k].name}</b><br>${money(Game.fishPrice(p.id, G.time, k))}/kg<br><small>${SPECIES[k].gear.map(g => GEAR[g].name).join(' · ')}</small></div></div>`).join('');
+      return head + `<h3>Your catch</h3>${sp.length ? `<table class="tbl"><tr><th>Species</th><th>Weight</th><th>Price here</th></tr>${sp.map(([k, kg]) => `<tr><td>${fishTag(k, 28)} ${SPECIES[k].name}</td><td>${fmtKg(kg)}</td><td>${money(Game.fishPrice(p.id, G.time, k))}/kg</td></tr>`).join('')}</table><p>Freshness: <b>${Math.round(s.fishFresh * 100)}%</b>${st.reefer ? ' (refrigerated)' : ''}</p><button data-act="sellfish">Sell catch (~${money(total)})</button>` : '<p>Your fish hold is empty.</p>'}
+      <h3>Today's fish prices</h3><div class="fishgrid">${prices}</div>`;
     }
     case 'yard': {
       const unit = Math.max(20, t.price * 0.0011);
@@ -371,7 +378,16 @@ document.addEventListener('click', e => {
   if (d.wait) { const h = d.wait === 'morning' ? ((31 - localHour(G.time, G.nav.lon)) % 24) : +d.wait; emit('skipTime', h * 3600); refreshPort(); return; }
   if (d.fuel) { const fp = Game.fuelPrice(G.docked, G.time, t.fuelType); const amt = d.fuel === 'fill' ? st.fuelCap - s.fuel : Math.min(st.fuelCap * 0.25, st.fuelCap - s.fuel); if (amt > 0 && pay(amt * fp, 'fuel')) { s.fuel += amt; toast(`Bunkered ${fmtNum(amt, 1)} ${FUEL_UNITS[t.fuelType]}.`, 'good'); } refreshPort(); return; }
   if (d.buy) { const q = +d.q; const pr = Game.supplyPrice(G.docked, G.time, d.buy); if (pay(q * pr, 'supplies')) s.inv[d.buy] = (s.inv[d.buy] || 0) + q; refreshPort(); return; }
-  if (d.up) { const u = UPGRADES.find(x => x.id === d.up); if (pay(u.price(t), u.name)) { s.upgrades.push(u.id); toast(`${u.name} installed.`, 'good'); if (u.id === 'bigtanks' || u.id === 'bigbattery') { } } refreshPort(); return; }
+  if (d.up) {
+    const u = UPGRADES.find(x => x.id === d.up), lvl = upLevel(s, u.id), max = u.lv ? u.lv.length : 1;
+    if (lvl >= max) { refreshPort(); return; }
+    if (pay(upgradeCost(u, t, lvl + 1), u.name)) {
+      if (!s.upgrades.includes(u.id)) s.upgrades.push(u.id);
+      s.upLv = s.upLv || {}; s.upLv[u.id] = lvl + 1;
+      toast(lvl === 0 ? `${u.name} installed.` : `${u.name} upgraded to level ${lvl + 1}.`, 'good');
+    }
+    refreshPort(); return;
+  }
   if (d.repair) { const unit = Math.max(20, t.price * 0.0011); const ks = d.repair === 'all' ? Object.keys(COMPONENTS) : [d.repair]; const cost = ks.reduce((a, k) => a + (100 - s.cond[k]) * unit * (k === 'hull' ? 1.6 : 1), 0); const maxC = PORT_BY_ID[G.docked].size === 1 && t.len > 60 ? 70 : 100; if (pay(cost, 'repairs')) { const hrs = ks.reduce((a, k) => a + (maxC - s.cond[k]) * 0.05 * (1 + t.len / 60), 0); ks.forEach(k => s.cond[k] = Math.max(s.cond[k], maxC)); s.flooding = 0; emit('skipTime', Math.max(0, hrs) * 3600); toast(`Repairs completed in ${Game.fmtDur(hrs)}.`, 'good'); } refreshPort(); return; }
   if (d.paint) { const cost = t.len * t.beam * 10 + 120; if (s.paint[d.paint] !== d.col && pay(cost, 'paint')) { s.paint[d.paint] = d.col; emit('shipChanged'); } refreshPort(); return; }
   if (d.flag) { s.flag = d.flag; refreshPort(); return; }
@@ -431,7 +447,8 @@ const actions = {
   rename: () => { const s = ship(); const n = $('#renameIn').value.trim(); if (n && n !== s.name) { if (G.money >= 500) { G.money -= 500; s.name = n; emit('shipChanged'); toast(`Vessel renamed "${n}".`, 'good'); } else toast('Not enough money.', 'warn'); } refreshPort(); },
   resume: () => closeModal(),
   save: () => openSaveLoad('save'), load: () => openSaveLoad('load'),
-  settings: () => openSettings(), help: () => openHelp(), quitmenu: () => { if (confirm('Return to the main menu? Unsaved progress is lost (autosave runs every few minutes).')) { closeModal(); emit('mainmenu'); } },
+  update: (b) => checkForUpdates(b),
+  settings: () => openSettings(), help: () => openHelp(), quitmenu: () => { if (confirm('Return to the main menu? Unsaved progress is lost (autosave runs every 15 minutes).')) { closeModal(); emit('mainmenu'); } },
   quit: () => { if (confirm('Quit the game?')) window.close(); },
   exportsave: () => { const blob = new Blob([Game.exportSave()], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `captain-${G.captain.name}-${Math.floor(G.time / 86400)}.json`; a.click(); },
   importsave: () => $('#importFile').click(),
@@ -451,12 +468,12 @@ export function openShipPanel(tab = 'status') {
   const inv = SUPPLIES.map(it => `<tr><td>${it.name}</td><td>${fmtNum(s.inv[it.id], 1)} ${it.unit}</td></tr>`).join('');
   const cargo = s.cargo.map(c => { const m = G.missions.find(x => x.id === c.missionId); return `<tr><td>${CARGO_BY_ID[c.type]?.name}</td><td>${fmtNum(c.tons, 1)} t</td><td>→ ${m ? PORT_BY_ID[m.to].name : '?'}</td><td>${c.damage ? `<span class="bad">${Math.round(c.damage)}% damaged</span>` : 'OK'}</td></tr>`; }).join('');
   const pax = s.pax.map(p => { const m = G.missions.find(x => x.id === p.missionId); return `<tr><td>${fmtNum(p.count)} passengers</td><td>→ ${m ? PORT_BY_ID[m.to].name : '?'}</td><td>Satisfaction <b style="color:${p.sat > 70 ? '#5fdc8b' : p.sat > 40 ? '#ffc53a' : '#ff6a4a'}">${Math.round(p.sat)}%</b></td></tr>`; }).join('');
-  const fish = Object.entries(s.fish).filter(([, k]) => k > 0.5).map(([k, kg]) => `${SPECIES[k].name} ${fmtKg(kg)}`).join(', ');
+  const fish = Object.entries(s.fish).filter(([, k]) => k > 0.5).map(([k, kg]) => `<span class="fishchip">${fishTag(k, 22)} ${SPECIES[k].name} ${fmtKg(kg)}</span>`).join(' ');
   const html = `<div class="cols2"><div>
     <h3>${s.flag} ${esc(s.name)}</h3><p>${esc(t.name)} — ${t.clsName}, ${t.len} m, ${fmtNum(t.gt)} GT. Home port ${PORT_BY_ID[s.homePort]?.name || '—'}.</p>
     <p><b>${OPS[t.op].name}</b>: ${esc(OPS[t.op].desc)}</p>
     <p><small>${t.traits.map(k => `<b>${TRAITS[k].name}</b> — ${TRAITS[k].desc}`).join('<br>')}</small></p>
-    <p>Upgrades: ${s.upgrades.map(u => Game.UPGRADE_BY_ID[u].name).join(', ') || 'none'}</p>
+    <p>Upgrades: ${s.upgrades.map(u => Game.UPGRADE_BY_ID[u].name + (Game.UPGRADE_BY_ID[u].lv ? ` (L${upLevel(s, u)})` : '')).join(', ') || 'none'}</p>
     <h3>Damage & condition</h3><table class="tbl">${comps}</table>
     <p>Flooding: <b class="${s.flooding > 0.01 ? 'bad' : ''}">${fmtNum(s.flooding, 1)} t</b> of ${fmtNum(st.reserve, 1)} t reserve buoyancy · Bilge pumps ${fmtNum(st.pumpRate, 1)} t/h${fx.pumpsOff ? ' <span class="bad">(OFF)</span>' : ''}</p>
     <p>Hull fouling: ${Math.round(s.fouling * 100)}% · Engine hours ${fmtNum(s.engineHours)} · ${Math.round(s.sinceService)} h since service ${s.sinceService > 250 ? '<span class="warn">(service overdue — breakdowns more likely)</span>' : ''}</p>
@@ -493,7 +510,7 @@ export function openFishing() {
   if (G.fishing) { Game.stopFishing(); return; }
   const st = stats();
   const g = fishingGroundAt(G.nav.lat, G.nav.lon);
-  const html = `<p>${g ? `You are in <b>${g.ground.name}</b> (${Math.round(g.w * 100)}% abundance). Species: ${Object.keys(g.ground.species).map(k => SPECIES[k].name).join(', ')}.` : 'Open ocean: pelagic species only (tuna, mahi-mahi, swordfish, marlin, squid). Find better grounds on the chart (green circles).'}</p>
+  const html = `<p>${g ? `You are in <b>${g.ground.name}</b> (${Math.round(g.w * 100)}% abundance). Species:</p><div class="fishgrid small">${Object.keys(g.ground.species).map(k => `<div class="fishcard">${fishTag(k, 34)}<div><b>${SPECIES[k].name}</b><br><small>${SPECIES[k].gear.map(x => GEAR[x].name).join(' · ')}</small></div></div>`).join('')}</div>` : 'Open ocean: pelagic species only. Find better grounds on the chart (green circles).</p><div class="fishgrid small">' + ['tuna','mahimahi','swordfish','marlin','squid'].map(k => `<div class="fishcard">${fishTag(k, 34)}<div><b>${SPECIES[k].name}</b></div></div>`).join('') + '</div>'}
   <div class="radio-btns">${st.gear.map(k => `<button data-gear="${k}"><b>${GEAR[k].name}</b><br><small>${GEAR[k].minKn ? `tow ${GEAR[k].minKn}–${GEAR[k].maxKn} kn` : `below ${GEAR[k].maxKn} kn`}${GEAR[k].bait ? ' · uses bait' : ''}</small></button>`).join('')}</div>
   ${st.t.op !== 'sail' ? `<h3>Fishing speed</h3><div class="radio-btns"><button data-act="hold25"><b>2,5 kn</b><br><small>rod fishing · trawling (J)</small></button><button data-act="hold7"><b>7 kn</b><br><small>trolling for pelagics (K)</small></button></div>` : ''}
   <p class="hint">Rod fishing at low time compression is interactive: when a fish bites, press <kbd>B</kbd> and reel it in. Fish spoil without ice or refrigerated holds. Sell at any port's fish market.</p>`;
@@ -502,7 +519,7 @@ export function openFishing() {
 
 // ---------- pause / saves / settings / help ----------
 export function openPause() {
-  openModal('⏸ Paused', `<div class="menu-col"><button data-act="resume">Resume</button><button data-act="save">Save game</button><button data-act="load">Load game</button><button data-act="exportsave">Export save to file</button><button data-act="settings">Settings</button><button data-act="help">Controls & help</button><button data-act="quitmenu">Main menu</button><button data-act="quit" class="danger">Quit game</button></div>`, { small: true, id: 'pause' });
+  openModal('⏸ Paused', `<div class="menu-col"><button data-act="resume">Resume</button><button data-act="save">Save game</button><button data-act="load">Load game</button><button data-act="exportsave">Export save to file</button><button data-act="settings">Settings</button><button data-act="help">Controls & help</button><button data-act="update">Check for updates</button><button data-act="quitmenu">Main menu</button><button data-act="quit" class="danger">Quit game</button></div>`, { small: true, id: 'pause' });
 }
 export function openSaveLoad(mode) {
   const saves = Game.listSaves();
@@ -626,17 +643,48 @@ export function minigameKey(e, down) {
   return true;
 }
 
+// ---------- updates ----------
+const GAME_VERSION = typeof __GAME_VERSION__ !== 'undefined' ? __GAME_VERSION__ : 'dev';
+const RELEASES = 'https://github.com/Fearless96/Captain-s-Horizon/releases/latest';
+const verCmp = (a, b) => { const pa = String(a).replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0), pb = String(b).replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0); for (let i = 0; i < 3; i++) { const d = (pa[i] || 0) - (pb[i] || 0); if (d) return Math.sign(d); } return 0; };
+export async function checkForUpdates(btn) {
+  const say = (msg, kind = 'info') => { const st = document.getElementById('updStatus'); if (st) st.textContent = msg; toast(msg, kind); };
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    if (window.chUpdater) { // desktop build: the launcher downloads the update itself
+      const r = await window.chUpdater.check();
+      if (r.status === 'uptodate') say(`You have the latest version (${GAME_VERSION}).`, 'good');
+      else if (r.status === 'downloaded') say(`Version ${r.latest} is downloaded — restart the game to use it.`, 'good');
+      else if (r.status === 'pending') say(`Version ${r.latest} is still being built on GitHub — try again in a few minutes.`, 'info');
+      else say('Could not reach GitHub to check for updates. Check your internet connection.', 'warn');
+      return;
+    }
+    const res = await fetch('https://api.github.com/repos/Fearless96/Captain-s-Horizon/releases/latest', { headers: { Accept: 'application/vnd.github+json' } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const latest = ((await res.json()).tag_name || '').replace(/^v/, '');
+    if (!latest || (GAME_VERSION !== 'dev' && verCmp(latest, GAME_VERSION) <= 0)) say(`You have the latest version (${GAME_VERSION}).`, 'good');
+    else if (/Electron/i.test(navigator.userAgent)) say(`Version ${latest} is available. Close and restart the game — it installs the update automatically on start.`, 'good');
+    else say(`Version ${latest} is available: ${RELEASES}`, 'good');
+  } catch (e) {
+    say('Could not reach GitHub to check for updates. Check your internet connection.', 'warn');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+
 // ---------- main menu & new game ----------
 export function openMainMenu(hasContinue) {
   const m = $('#menu'); m.classList.remove('hidden');
   m.innerHTML = `<div class="menu-inner"><h1>Captain's Horizon</h1><p class="sub">A seafaring life on the real world's oceans</p>
-  <div class="menu-col">${hasContinue ? '<button id="mContinue">Continue</button>' : ''}<button id="mNew">New career</button><button id="mLoad">Load game</button><button id="mHelp">Captain's handbook</button><button id="mSettings">Settings</button><button id="mQuit" class="ghost">Quit</button></div>
+  <div class="menu-col">${hasContinue ? '<button id="mContinue">Continue</button>' : ''}<button id="mNew">New career</button><button id="mLoad">Load game</button><button id="mHelp">Captain's handbook</button><button id="mSettings">Settings</button><button id="mUpdate">Check for updates</button><button id="mQuit" class="ghost">Quit</button><p id="updStatus" class="foot"></p></div>
   <p class="foot">250 vessel types · real coastlines & currents · cruises, cargo, fishing & pleasure sailing</p><p class="foot ver">Version ${typeof __GAME_VERSION__ !== 'undefined' ? __GAME_VERSION__ : 'dev'}</p></div>`;
   $('#mNew').onclick = () => openNewGame();
   $('#mLoad').onclick = () => openSaveLoad('load');
   $('#mHelp').onclick = () => openHelp();
   $('#mSettings').onclick = () => openSettings();
   $('#mQuit').onclick = () => window.close();
+  $('#mUpdate').onclick = e => checkForUpdates(e.currentTarget);
   if (hasContinue) $('#mContinue').onclick = () => { if (Game.loadGame('autosave')) emit('started'); };
 }
 export function hideMainMenu() { $('#menu').classList.add('hidden'); }

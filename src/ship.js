@@ -71,7 +71,7 @@ export function createShip(typeId, name, opts = {}) {
     uid: 's' + (uidSeq++) + Math.floor(Math.random() * 1000),
     typeId, name: name || 'Unnamed', flag: opts.flag || '🇳🇱', homePort: opts.homePort || '',
     paint: Object.assign({ hull: t.cat === 'Cargo' ? '#1c2b45' : '#f4f4f2', stripe: '#c43b2b', super: '#f4f4f2', deck: '#a9845a', bottom: '#8b1e1e', funnel: '#c43b2b', sail: '#f6f3ea' }, defaultLivery(t.model), opts.paint || {}),
-    upgrades: [],
+    upgrades: [], upLv: {},
     cond: { hull: 100, propulsion: 100, steering: 100, electrical: 100, navigation: 100, pumps: 100, superstructure: 100 },
     fouling: 0, engineHours: 0, sinceService: 0,
     fuel: 0, battery: 0, lube: 0,
@@ -95,40 +95,55 @@ export function createShip(typeId, name, opts = {}) {
 
 export function shipType(s) { return BOAT_BY_ID[s.typeId]; }
 export function hasUp(s, id) { return s.upgrades.includes(id); }
+// installed level of an upgrade (0 = none). Gear the boat was built with counts as level 1.
+const BUILT_IN = { rods: 'rod', gear_trawl: 'trawl', gear_longline: 'longline', gear_pots: 'pots', gear_seine: 'seine' };
+export function upLevel(s, id) {
+  const l = (s.upLv && s.upLv[id]) || (s.upgrades.includes(id) ? 1 : 0);
+  if (!l && BUILT_IN[id] && BOAT_BY_ID[s.typeId].gear.includes(BUILT_IN[id])) return 1;
+  return l;
+}
 
 export function shipStats(s) {
   const t = BOAT_BY_ID[s.typeId];
   const up = id => s.upgrades.includes(id);
+  const lv = id => upLevel(s, id);
+  const pick = (id, arr) => arr[Math.min(arr.length - 1, lv(id))]; // arr[0] = not installed
   const gear = new Set(t.gear);
   if (up('rods')) gear.add('rod');
   for (const g of ['trawl', 'longline', 'pots', 'seine']) if (up('gear_' + g)) gear.add(g);
   return {
     t,
-    maxKn: t.maxKn * (up('tune') ? 1.07 : 1),
-    burn: t.burn * (up('tune') ? 1.1 : 1) * (up('eco') ? 0.82 : 1),
-    fuelCap: t.fuelCap * (up('bigtanks') ? 1.4 : 1),
-    battery: t.battery * (up('bigbattery') ? 1.6 : 1),
+    maxKn: t.maxKn * pick('tune', [1, 1.07, 1.12, 1.16]),
+    burn: t.burn * pick('tune', [1, 1.1, 1.16, 1.22]) * pick('eco', [1, 0.82, 0.74, 0.68]),
+    fuelCap: t.fuelCap * pick('bigtanks', [1, 1.4, 1.75, 2.1]),
+    battery: t.battery * pick('bigbattery', [1, 1.6, 2.1, 2.6]),
     lubeCap: t.fuelType === 'none' ? 0 : Math.max(2, Math.round(t.burn * (t.fuelType === 'coal' ? 400 : 0.6))),
-    roll: t.roll * (up('stabilizers') ? 0.6 : 1),
-    armor: t.armor * (up('hull') ? 0.75 : 1),
-    hs: t.hs * (up('hull') ? 1.05 : 1),
+    roll: t.roll * pick('stabilizers', [1, 0.6, 0.45, 0.35]),
+    armor: t.armor * pick('hull', [1, 0.75, 0.6, 0.5]),
+    hs: t.hs * pick('hull', [1, 1.05, 1.1, 1.15]),
     thruster: t.thruster || up('thruster'),
     ice: t.ice || up('iceclass'),
-    pumpRate: Math.max(0.3, t.disp * 0.025) * (up('pumps') ? 2.5 : 1), // t/h
+    pumpRate: Math.max(0.3, t.disp * 0.025) * pick('pumps', [1, 2.5, 4, 6]), // t/h
     reserve: Math.max(0.15, t.disp * 0.35), // t of water before sinking
-    sailPower: t.sail * (up('newsails') ? 1.12 : 1),
+    sailPower: t.sail * pick('newsails', [1, 1.12, 1.2, 1.28]),
     autoTrim: up('autotrim'),
     routeAP: t.len > 20 || up('chartplotter'),
     radar: up('radar') || t.len > 40,
     satcom: up('satcom') || t.len > 120,
     sonar: up('sonar'),
+    sonarMul: pick('sonar', [1, 1.4, 1.7, 2.0]),
+    radarLv: Math.max(t.len > 40 ? 1 : 0, lv('radar')),
+    gearMul: g => pick('gearq', [1, 1.2, 1.4, 1.65]) * pick(g === 'rod' ? 'rods' : 'gear_' + g, [1, 1, 1.35, 1.7]),
+    fireKnock: pick('firesys', [0, 0.85, 0.93, 0.98]),
+    solarMul: pick('solar', [0, 1, 1.8, 2.6]),
     gear: [...gear],
     reefer: up('reefer'),
     hazmat: up('hazmat'),
     luxury: up('luxury'),
+    luxuryMul: pick('luxury', [1, 1.15, 1.25, 1.35]),
     firesys: up('firesys'),
     solar: up('solar'),
-    foulRate: up('antifoul') ? 0.4 : 1,
+    foulRate: pick('antifoul', [1, 0.4, 0.25, 0.15]),
   };
 }
 
@@ -448,7 +463,7 @@ export function cargoTons(s) { return s.cargo.reduce((a, c) => a + c.tons, 0); }
 export function shipValue(s) {
   const t = shipType(s);
   const avgCond = Object.values(s.cond).reduce((a, b) => a + b, 0) / 7;
-  const upVal = s.upgrades.length * 0.03;
+  const upVal = s.upgrades.reduce((a, id) => a + 0.03 * upLevel(s, id), 0);
   return Math.round(t.price * (0.55 + 0.35 * avgCond / 100 - s.fouling * 0.05 + upVal) / 10) * 10;
 }
 export { TRAITS };
