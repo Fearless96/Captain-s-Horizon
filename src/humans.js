@@ -15,6 +15,9 @@ function mat(col, rough = 0.8, metal = 0, extra) {
   if (!matCache.has(k)) matCache.set(k, new THREE.MeshStandardMaterial(Object.assign({ color: col, roughness: rough, metalness: metal }, extra || {})));
   return matCache.get(k);
 }
+let LOW = false; // low-detail crowd figures (harbour pedestrians): fewer segments, no fingers/eyes
+const SG = (r, w = 32, h = 16, ...rest) => new THREE.SphereGeometry(r, LOW ? Math.max(6, w >> 1) : w, LOW ? Math.max(4, h >> 1) : h, ...rest);
+const LOW_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
 const UP = new THREE.Vector3(0, 1, 0);
 const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -31,10 +34,14 @@ const OUTFITS = {
   fisher:   { top: '#3b4a5a', bottom: '#f0a020', shoes: '#2a2a2a', sleeves: 'long', cap: '#2a3b4f', bib: true, boots: true },
   officer:  { top: '#f4f4f2', bottom: '#1c2433', shoes: '#111', sleeves: 'short', cap: '#1c2433', collar: true, buttons: true, epaulettes: true },
   casual:   { top: '#3d6fb0', bottom: '#c9b48a', shoes: '#f0f0f0', sleeves: 'short' },
+  local:    { top: '#2b3440', bottom: '#33435c', shoes: '#2a2622', sleeves: 'long' },
+  tourist:  { top: '#e9e4d8', bottom: '#c9b48a', shoes: '#f0f0f0', sleeves: 'short', backpack: '#3d5a7a' },
   kayaker:  { top: '#c43b2b', bottom: '#2a2a2a', shoes: '#2a2a2a', sleeves: 'long', vest: '#f2b21a', lifejacket: true },
 };
 const CASUAL_TOPS = ['#3d6fb0', '#c43b2b', '#2f6b4a', '#e9e4d8', '#7a4a8a', '#d98c2a', '#334455', '#b0b8c0'];
 const CASUAL_BOTTOMS = ['#c9b48a', '#2b3a55', '#3a3a3a', '#6b7b5a', '#e8e2d2'];
+const JACKETS = ['#2b3440', '#4a3a2a', '#1f3550', '#5a2a2a', '#3a4a3a', '#6b6f73', '#c9a24a', '#20262e'];
+const JEANS = ['#33435c', '#2b3a55', '#3a3a3a', '#4a4a52', '#5a4a3a'];
 
 // ---- geometry helpers ----------------------------------------------------------------------
 // Body of elliptical sections: keys [y, halfWidth, front (−z), back (+z)]; superellipse corners.
@@ -47,6 +54,7 @@ function sectionAt(keys, y) {
   return keys[keys.length - 1];
 }
 function shellGeo(keys, y0, y1, inflate = 0, rows = 22, cols = 28, capBottom = true, capTop = true) {
+  if (LOW) { rows = Math.max(1, Math.round(rows / 3)); cols = 14; }
   const pos = [], uv = [], idx = [];
   for (let i = 0; i <= rows; i++) {
     const y = lerp(y0, y1, i / rows), [, hw, fr, bk] = sectionAt(keys, y);
@@ -75,6 +83,7 @@ function shellGeo(keys, y0, y1, inflate = 0, rows = 22, cols = 28, capBottom = t
 }
 // limb with a radius profile along its length (lathe along +y from the joint)
 function limbGeo(len, prof, seg = 12) {
+  if (LOW) seg = 6;
   const pts = [new THREE.Vector2(0.0005, 0)];
   prof.forEach(([t, r]) => pts.push(new THREE.Vector2(r, t * len)));
   pts.push(new THREE.Vector2(0.0005, len));
@@ -84,7 +93,7 @@ function limbGeo(len, prof, seg = 12) {
 // Sculpted head. Local frame: x right, y up, face toward −z. Vertex colours paint lips, brows,
 // cheeks and (optionally) stubble. faceZ(x, y) finds the face surface for placing the eyes.
 function headGeo(f) {
-  const g = new THREE.SphereGeometry(1, 48, 36);
+  const g = LOW ? new THREE.SphereGeometry(1, 16, 12) : new THREE.SphereGeometry(1, 48, 36);
   const p = g.attributes.position, n = p.count;
   const col = new Float32Array(n * 3);
   const skin = new THREE.Color(f.skin), lip = new THREE.Color(f.lip), brow = new THREE.Color(f.brow), blush = new THREE.Color('#d0706a');
@@ -149,6 +158,9 @@ export function makeHuman(opts = {}) {
   const role = opts.role || 'casual';
   const o = Object.assign({}, OUTFITS[role] || OUTFITS.casual, opts.outfit || {});
   if (role === 'casual' && !opts.top) { o.top = pick(CASUAL_TOPS); o.bottom = pick(CASUAL_BOTTOMS); }
+  if (role === 'local' && !opts.top) { o.top = pick(JACKETS); o.bottom = pick(JEANS); }
+  if (role === 'tourist' && !opts.top) { o.top = pick(CASUAL_TOPS); o.bottom = pick(CASUAL_BOTTOMS); o.backpack = r() < 0.6 ? pick(['#3d5a7a', '#c43b2b', '#2f6b4a', '#222']) : null; if (r() < 0.4) o.cap = pick(['#e8e2d2', '#2b3a55', '#c43b2b']); }
+  LOW = opts.lod === 'low';
   if (opts.top) o.top = opts.top;
   const female = opts.female ?? r() < 0.35;
   const skin = opts.skin || pick(SKIN);
@@ -176,9 +188,11 @@ export function makeHuman(opts = {}) {
     sit:   { hipY: 0.46, thigh: v3(0.08, -0.05, -1), shin: v3(0, -1, -0.12), upper: v3(0.15, -1, -0.2), fore: v3(-0.05, -0.35, -1), lean: 0.04, grip: 0.4 },
     row:   { hipY: 0.40, thigh: v3(0.1, 0.25, -1), shin: v3(0, -1, -0.35), upper: v3(0.32, -0.25, -1), fore: v3(0.05, -0.05, -1), lean: 0.18, grip: 0.95 },
     paddle:{ hipY: 0.12, thigh: v3(0.06, 0.08, -1), shin: v3(0, -0.15, -1), upper: v3(0.45, -0.5, -0.75), fore: v3(0.2, 0.4, -1), lean: 0.1, grip: 0.95 },
+    walk:  { hipY: 0.93, thigh: v3(0.02, -1, 0), shin: v3(0, -1, 0.02), upper: v3(0.12, -1, 0.04), fore: v3(0.03, -1, -0.14), lean: 0.03, grip: 0.3 },
     wave:  { hipY: 0.94, thigh: v3(0.02, -1, 0.02), shin: v3(0, -1, 0.03), upper: v3(0.5, 0.85, 0), fore: v3(0.1, 1, -0.15), lean: 0, grip: 0.05 },
   }[pose] || {};
-  const hipY = P.hipY, lean = P.lean || 0;
+  const ph = pose === 'walk' ? (opts.phase ?? 0) : 0; // stride: −1 … 1
+  const hipY = P.hipY - 0.025 * Math.abs(ph), lean = P.lean || 0;
   const torsoQ = new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), -lean);
   const T = (x, y, z) => v3(x, y, z).applyQuaternion(torsoQ).add(v3(0, hipY, 0)); // point relative to the hips, on the upper body
 
@@ -211,7 +225,7 @@ export function makeHuman(opts = {}) {
   }
   if (o.collar) for (const s of [-1, 1])
     put(mTop, new THREE.BoxGeometry(0.06, 0.008, 0.045), M(T(s * 0.04, 0.575, -0.035), torsoQ.clone().multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0.5, s * 0.5, s * 0.35)))));
-  if (o.buttons) for (let k = 0; k < 4; k++) { const y = 0.16 + k * 0.1; put(mGold, new THREE.SphereGeometry(0.007, 6, 4), M(T(0, y, -sectionAt(keys, y)[2] - 0.006))); }
+  if (o.buttons) for (let k = 0; k < 4; k++) { const y = 0.16 + k * 0.1; put(mGold, SG(0.007, 6, 4), M(T(0, y, -sectionAt(keys, y)[2] - 0.006))); }
   if (o.epaulettes) for (const s of [-1, 1]) {
     const q = torsoQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(v3(0, 0, 1), s * -0.45));
     put(mat('#111827', 0.6), new THREE.BoxGeometry(0.05, 0.012, 0.11), M(T(s * 0.12, 0.535, 0), q));
@@ -232,14 +246,14 @@ export function makeHuman(opts = {}) {
   const HM = () => M(headC, headQ);
   const H = (x, y, z) => v3(x, y, z).applyQuaternion(headQ).add(headC);
   put(mFace, head.g.clone(), HM());
-  for (const s of [-1, 1]) {
+  if (!LOW) for (const s of [-1, 1]) {
     const ex = s * 0.031 * face.w, ey = 0.019, ez = head.faceZ(ex, ey) + 0.0098;
-    put(mEyeW, new THREE.SphereGeometry(0.0118, 14, 10), M(H(ex, ey, ez)));
+    put(mEyeW, SG(0.0118, 14, 10), M(H(ex, ey, ez)));
     const iq = headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, Math.PI));
     put(mIris, new THREE.CircleGeometry(0.0058, 14), M(H(ex, ey, ez - 0.0114), iq));
     put(mPupil, new THREE.CircleGeometry(0.0026, 10), M(H(ex, ey, ez - 0.0117), iq));
-    put(mSkin, new THREE.SphereGeometry(0.0128, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.36), M(H(ex, ey + 0.0005, ez), headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), -0.55)))); // upper eyelid
-    put(mSkin, new THREE.SphereGeometry(0.03, 12, 8), M(H(s * 0.074 * face.w, 0.005, 0.012), headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, s * 0.35)), v3(0.28, 0.95, 0.62))); // ear
+    put(mSkin, SG(0.0128, 14, 6, 0, Math.PI * 2, 0, Math.PI * 0.36), M(H(ex, ey + 0.0005, ez), headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), -0.55)))); // upper eyelid
+    put(mSkin, SG(0.03, 12, 8), M(H(s * 0.074 * face.w, 0.005, 0.012), headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(UP, s * 0.35)), v3(0.28, 0.95, 0.62))); // ear
   }
   // hair
   const style = opts.hairStyle || (female ? pick(['long', 'long', 'bob', 'bun', 'pony']) : (age > 0.75 && r() < 0.5 ? 'receding' : r() < 0.12 ? 'buzz' : 'short'));
@@ -254,7 +268,7 @@ export function makeHuman(opts = {}) {
     put(mHair, shellFromHead(head.g, (x, y, z, a) => hairline(y, a), thick, thick * 1.6), HM());
     if (style === 'long') put(mHair, new THREE.CylinderGeometry(0.083, 0.1, 0.2, 18, 1, true, Math.PI * 0.62, Math.PI * 0.76), M(H(0, -0.1, 0.018), headQ, v3(1, 1, 0.85)));
     if (style === 'bob') put(mHair, new THREE.CylinderGeometry(0.09, 0.094, 0.085, 18, 1, true, Math.PI * 0.58, Math.PI * 0.84), M(H(0, -0.045, 0.01), headQ, v3(0.98, 1, 0.98)));
-    if (style === 'bun') put(mHair, new THREE.SphereGeometry(0.036, 12, 10), M(H(0, 0.05, 0.1)));
+    if (style === 'bun') put(mHair, SG(0.036, 12, 10), M(H(0, 0.05, 0.1)));
     if (style === 'pony') put(mHair, limbGeo(0.17, [[0, 0.022], [0.3, 0.026], [1, 0.008]], 10), M(H(0, 0.02, 0.105), headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), Math.PI * 0.9))));
   }
   if (!female && r() < 0.22) // beard
@@ -267,12 +281,12 @@ export function makeHuman(opts = {}) {
     }, 0.0045, 0.003), HM());
   if (o.hardhat) {
     const hm = mat(o.hardhat, 0.35);
-    put(hm, new THREE.SphereGeometry(0.112, 20, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), M(H(0, 0.03, 0.006), headQ, v3(0.92, 0.95, 1.06)));
+    put(hm, SG(0.112, 20, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), M(H(0, 0.03, 0.006), headQ, v3(0.92, 0.95, 1.06)));
     put(hm, new THREE.CylinderGeometry(0.122, 0.128, 0.012, 22), M(H(0, 0.03, -0.004), headQ, v3(0.9, 1, 1.1)));
     put(hm, new THREE.BoxGeometry(0.012, 0.02, 0.2), M(H(0, 0.138, 0.005), headQ));
   } else if (o.cap) {
     const cm = mat(o.cap, 0.85);
-    put(cm, new THREE.SphereGeometry(0.107, 20, 8, 0, Math.PI * 2, 0, Math.PI * 0.46), M(H(0, 0.03, 0.006), headQ, v3(0.92, 0.92, 1.04)));
+    put(cm, SG(0.107, 20, 8, 0, Math.PI * 2, 0, Math.PI * 0.46), M(H(0, 0.03, 0.006), headQ, v3(0.92, 0.92, 1.04)));
     put(cm, new THREE.CylinderGeometry(0.068, 0.068, 0.008, 16, 1, false, Math.PI * 0.5, Math.PI), M(H(0, 0.04, -0.095), headQ.clone().multiply(new THREE.Quaternion().setFromAxisAngle(v3(1, 0, 0), 0.12)), v3(1.15, 1, 0.95)));
     if (role === 'officer') put(mGold, new THREE.BoxGeometry(0.035, 0.022, 0.004), M(H(0, 0.065, -0.1), headQ));
   }
@@ -283,23 +297,23 @@ export function makeHuman(opts = {}) {
     const shW = sectionAt(keys, 0.45)[1];
     const sh = T(s * (shW - 0.035), shY, 0.004);
     const wave = pose === 'wave' && s < 0; // only the right hand waves
-    const upD = (pose === 'wave' && !wave ? v3(s * 0.16, -1, 0.04) : (() => { const u = P.upper.clone(); u.x *= s; return u; })()).normalize();
-    const foD = (pose === 'wave' && !wave ? v3(s * 0.03, -1, -0.16) : (() => { const f = P.fore.clone(); f.x *= s; return f; })()).normalize();
+    const upD = (pose === 'wave' && !wave ? v3(s * 0.16, -1, 0.04) : (() => { const u = P.upper.clone(); u.x *= s; u.z += s * ph * 0.5; return u; })()).normalize();
+    const foD = (pose === 'wave' && !wave ? v3(s * 0.03, -1, -0.16) : (() => { const f = P.fore.clone(); f.x *= s; f.z += s * ph * 0.3 - Math.abs(ph) * 0.15; return f; })()).normalize();
     const L1 = 0.29, L2 = 0.255;
     const el = sh.clone().addScaledVector(upD, L1), wr = el.clone().addScaledVector(foD, L2);
     const qU = new THREE.Quaternion().setFromUnitVectors(UP, upD), qF = new THREE.Quaternion().setFromUnitVectors(UP, foD);
     const k = female ? 0.86 : bw;
-    put(mTop, new THREE.SphereGeometry(0.058 * k, 14, 10), M(sh, qU, v3(1, 1.05, 0.95))); // deltoid
+    put(mTop, SG(0.058 * k, 14, 10), M(sh, qU, v3(1, 1.05, 0.95))); // deltoid
     const upperArm = [[0, 0.054 * k], [0.25, 0.052 * k], [0.55, 0.047 * k], [0.85, 0.041 * k], [1, 0.039 * k]];
     const foreArm = [[0, 0.04 * k], [0.22, 0.044 * k], [0.6, 0.035 * k], [1, 0.028 * k]];
     if (o.sleeves === 'short') {
       put(mTop, limbGeo(L1 * 0.5, [[0, 0.062 * k], [0.6, 0.058 * k], [1, 0.055 * k]]), M(sh, qU));
       put(mSkin, limbGeo(L1, upperArm), M(sh, qU));
       put(mSkin, limbGeo(L2, foreArm), M(el, qF));
-      put(mSkin, new THREE.SphereGeometry(0.039 * k, 10, 8), M(el));
+      put(mSkin, SG(0.039 * k, 10, 8), M(el));
     } else {
       put(mTop, limbGeo(L1, upperArm.map(([t, rr]) => [t, rr + 0.007])), M(sh, qU));
-      put(mTop, new THREE.SphereGeometry(0.046 * k, 10, 8), M(el));
+      put(mTop, SG(0.046 * k, 10, 8), M(el));
       put(mTop, limbGeo(L2 - 0.03, foreArm.map(([t, rr]) => [t, rr + 0.008])), M(el, qF));
       put(mSkin, limbGeo(L2, foreArm), M(el, qF));
     }
@@ -312,14 +326,15 @@ export function makeHuman(opts = {}) {
     const hq = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, foD, side));
     const HL = (x, y, z) => v3(x, y, z).applyQuaternion(hq).add(wr);
     const hk = female ? 0.9 : 1;
-    put(mSkin, new THREE.SphereGeometry(0.03 * hk, 12, 8), M(HL(0, 0.045 * hk, 0), hq, v3(1.25, 1.5, 0.55)));
+    put(mSkin, SG(0.03 * hk, 12, 8), M(HL(0, 0.045 * hk, 0), hq, v3(1.25, 1.5, 0.55)));
+    if (LOW) continue; // crowd figures: the palm alone reads as a hand at a distance
     for (let f = 0; f < 4; f++) {
       const fx = s * (0.021 - f * 0.014) * hk, fl = [0.042, 0.048, 0.045, 0.036][f] * hk;
       const base = HL(fx, 0.085 * hk, 0);
       const fd = v3(0, Math.cos(grip * 1.4), Math.sin(grip * 1.4) * 0.9).applyQuaternion(hq).normalize();
       put(mSkin, new THREE.CapsuleGeometry(0.0082 * hk, fl, 3, 6), M(base.clone().addScaledVector(fd, fl * 0.55), new THREE.Quaternion().setFromUnitVectors(UP, fd)));
       if (grip > 0.6) { const fd2 = v3(0, -0.3, 1).applyQuaternion(hq).normalize(); put(mSkin, new THREE.CapsuleGeometry(0.0078 * hk, fl * 0.5, 3, 6), M(base.clone().addScaledVector(fd, fl).addScaledVector(fd2, fl * 0.3), new THREE.Quaternion().setFromUnitVectors(UP, fd2))); }
-      else put(mNail, new THREE.SphereGeometry(0.0055 * hk, 6, 4), M(base.clone().addScaledVector(fd, fl * 1.05).addScaledVector(side, -0.004), null, v3(1, 1, 0.5)));
+      else put(mNail, SG(0.0055 * hk, 6, 4), M(base.clone().addScaledVector(fd, fl * 1.05).addScaledVector(side, -0.004), null, v3(1, 1, 0.5)));
     }
     const td = v3(s * 0.5, 0.6, 0.45 + grip * 0.3).applyQuaternion(hq).normalize();
     put(mSkin, new THREE.CapsuleGeometry(0.0095 * hk, 0.038 * hk, 3, 6), M(HL(s * 0.028 * hk, 0.03 * hk, 0.008).addScaledVector(td, 0.024), new THREE.Quaternion().setFromUnitVectors(UP, td)));
@@ -328,14 +343,16 @@ export function makeHuman(opts = {}) {
   // ---- legs & shoes ----
   for (const s of [-1, 1]) {
     const hp = v3(s * 0.085, hipY - 0.03, 0.004);
-    const th = P.thigh.clone(); th.x *= s; th.normalize();
-    const sn = P.shin.clone(); sn.x *= s; sn.normalize();
+    const th = P.thigh.clone(); th.x *= s;
+    const sn = P.shin.clone(); sn.x *= s;
+    if (ph) { th.z = -s * ph * 0.44; sn.z = th.z > 0 ? th.z + 0.5 * Math.abs(ph) : th.z * 0.35; }
+    th.normalize(); sn.normalize();
     const L1 = 0.44, L2 = 0.42;
     const kn = hp.clone().addScaledVector(th, L1), an = kn.clone().addScaledVector(sn, L2);
     const qT = new THREE.Quaternion().setFromUnitVectors(UP, th), qS = new THREE.Quaternion().setFromUnitVectors(UP, sn);
     const k = female ? 0.95 : bw;
     put(mBot, limbGeo(L1, [[0, 0.088 * k], [0.3, 0.08 * k], [0.7, 0.066 * k], [1, 0.058 * k]], 14), M(hp, qT));
-    put(mBot, new THREE.SphereGeometry(0.058 * k, 12, 8), M(kn));
+    put(mBot, SG(0.058 * k, 12, 8), M(kn));
     const bootTop = o.boots ? 0.45 : 1;
     put(mBot, limbGeo(L2 * bootTop, [[0, 0.058 * k], [0.3, 0.06 * k], [0.8, 0.054 * k], [1, 0.053 * k]], 14), M(kn, qS));
     if (o.boots) put(mShoe, limbGeo(L2 * 0.58, [[0, 0.061 * k], [0.5, 0.059 * k], [1, 0.061 * k]], 14), M(kn.clone().addScaledVector(sn, L2 * 0.42), qS));
@@ -346,12 +363,33 @@ export function makeHuman(opts = {}) {
     const fq = new THREE.Quaternion().setFromUnitVectors(v3(0, 0, -1), fwd);
     const footC = an.clone().addScaledVector(sn, 0.035).addScaledVector(fwd, 0.055);
     const fs = female ? 0.9 : 1;
-    put(mShoe, new THREE.SphereGeometry(0.05, 14, 10), M(footC.clone().addScaledVector(fwd, 0.01), fq, v3(0.85 * fs, 0.62, 2.0 * fs)));
+    put(mShoe, SG(0.05, 14, 10), M(footC.clone().addScaledVector(fwd, 0.01), fq, v3(0.85 * fs, 0.62, 2.0 * fs)));
     put(mat('#222222', 0.7), new THREE.BoxGeometry(0.084, 0.018, 0.255), M(footC.clone().addScaledVector(sn, 0.026).addScaledVector(fwd, 0.005), fq, v3(fs, 1, fs)));
+  }
+
+  if (o.backpack) { // day pack on the back with straps
+    const bm = mat(o.backpack, 0.8);
+    put(bm, new THREE.BoxGeometry(0.26, 0.36, 0.13), M(T(0, 0.33, sectionAt(keys, 0.33)[3] + 0.055), torsoQ));
+    for (const sx of [-1, 1]) put(bm, new THREE.BoxGeometry(0.035, 0.34, 0.012), M(T(sx * 0.085, 0.36, -sectionAt(keys, 0.36)[2] - 0.004), torsoQ));
   }
 
   // ---- merge per material ----
   const grp = new THREE.Group();
+  if (LOW) { // one vertex-coloured mesh: a single draw call per figure
+    const list = [];
+    for (const [m, geos] of parts) for (const g0 of geos) {
+      const g = g0.index ? g0.toNonIndexed() : g0;
+      for (const a of Object.keys(g.attributes)) if (!['position', 'normal', 'color'].includes(a)) g.deleteAttribute(a);
+      if (!g.attributes.normal) g.computeVertexNormals();
+      if (!g.attributes.color) { const cc = m.color, n = g.attributes.position.count, arr = new Float32Array(n * 3); for (let i = 0; i < n; i++) { arr[i * 3] = cc.r; arr[i * 3 + 1] = cc.g; arr[i * 3 + 2] = cc.b; } g.setAttribute('color', new THREE.BufferAttribute(arr, 3)); }
+      list.push(g);
+    }
+    const g = mergeGeometries(list, false);
+    const mesh = new THREE.Mesh(g, LOW_MAT); mesh.castShadow = true; grp.add(mesh);
+    LOW = false;
+    grp.scale.setScalar(S); grp.userData.noMerge = true; grp.userData.isHuman = true;
+    return grp;
+  }
   for (const [m, geos] of parts) {
     const list = geos.map(g => {
       if (!g.index) g.setIndex([...Array(g.attributes.position.count).keys()]);

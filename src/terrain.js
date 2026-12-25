@@ -5,6 +5,8 @@ import { fine, sdfEN, tileEN, tileLatLon, updateFarTile } from './fineland.js';
 import { maskAt } from './world.js';
 import { PORTS } from './data/ports.js';
 import { DEG, clamp, mulberry32 } from './util.js';
+import { makeHuman } from './humans.js';
+import { waveHeight } from './waves.js';
 
 const MPD = 111320;
 // ---------- noise ----------
@@ -137,6 +139,20 @@ function facadeTextures(kind) {
 }
 
 // geometry builder for merged boxes / prisms with world-scaled UVs
+// quay paving: large concrete slabs with dark joints, weathering and oil stains (1 tile = 6 m)
+function pavingTexture() {
+  const W = 256, cv = document.createElement('canvas'); cv.width = cv.height = W;
+  const g = cv.getContext('2d'), r = mulberry32(5);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, W);
+  for (let j = 0; j < 2; j++) for (let i = 0; i < 2; i++) { const v = 228 + Math.floor(r() * 24); g.fillStyle = `rgb(${v},${v - 2},${v - 6})`; g.fillRect(i * 128, j * 128, 128, 128); }
+  const img = g.getImageData(0, 0, W, W), d = img.data;
+  for (let i = 0; i < d.length; i += 4) { const n = (r() - 0.5) * 22; d[i] += n; d[i + 1] += n; d[i + 2] += n; }
+  g.putImageData(img, 0, 0);
+  for (let k = 0; k < 14; k++) { const x = r() * W, y = r() * W, rr = 4 + r() * 18; const gr = g.createRadialGradient(x, y, 0, x, y, rr); gr.addColorStop(0, 'rgba(60,55,50,0.1)'); gr.addColorStop(1, 'rgba(60,55,50,0)'); g.fillStyle = gr; g.fillRect(x - rr, y - rr, rr * 2, rr * 2); }
+  g.fillStyle = '#a6a39b'; for (const x of [0, 128]) { g.fillRect(x, 0, 1, W); g.fillRect(0, x, W, 1); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.anisotropy = 8;
+  return t;
+}
 class GeoBuilder {
   constructor() { this.p = []; this.n = []; this.uv = []; this.c = []; this.i = []; }
   quad(a, b, c, d, nrm, uw, vh, col) {
@@ -183,6 +199,115 @@ class GeoBuilder {
   }
 }
 
+// ---- shared harbour props (built once) ----
+function mergeColored(parts) {
+  const P = [], N = [], Cc = [];
+  for (const [geo, colStr, mtx] of parts) {
+    const col = new THREE.Color(colStr);
+    const g = geo.index ? geo.toNonIndexed() : geo.clone(); g.applyMatrix4(mtx || new THREE.Matrix4());
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const pa = g.attributes.position, na = g.attributes.normal;
+    for (let i = 0; i < pa.count; i++) { P.push(pa.getX(i), pa.getY(i), pa.getZ(i)); N.push(na.getX(i), na.getY(i), na.getZ(i)); Cc.push(col.r, col.g, col.b); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(Cc, 3));
+  g.userData.shared = true;
+  return g;
+}
+const Mx = (x, y, z, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)), new THREE.Vector3(sx, sy, sz));
+// simple round-bilge hull, bow toward −z, waterline at y = 0
+function hullGeo(L, B, D, draft) {
+  const sec = 14, pos = [];
+  const ring = (t) => {
+    const b = B / 2 * (t < 0.62 ? 1 - 0.12 * ((0.62 - t) / 0.62) ** 2 : Math.sqrt(Math.max(0, 1 - ((t - 0.62) / 0.38) ** 2)) * 0.98 + 0.02);
+    const sheer = D + 0.35 * D * Math.max(0, (t - 0.55) / 0.45) ** 2;
+    const z = L / 2 - t * L;
+    return [[-b, sheer, z], [-b * 0.97, 0.1, z], [-b * 0.7, -draft * 0.7, z], [0, -draft, z], [b * 0.7, -draft * 0.7, z], [b * 0.97, 0.1, z], [b, sheer, z]];
+  };
+  const quad = (a, b, c, d) => pos.push(...a, ...c, ...b, ...a, ...d, ...c); // outward-facing
+  let prev = ring(0);
+  for (let i = 1; i <= sec; i++) {
+    const cur = ring(i / sec);
+    for (let k = 0; k < 6; k++) quad(prev[k], prev[k + 1], cur[k + 1], cur[k]);
+    // deck strip
+    quad(prev[6], prev[0], cur[0], cur[6]);
+    prev = cur;
+  }
+  const st = ring(0); for (let k = 1; k < 6; k++) pos.push(...st[0], ...st[k], ...st[k + 1]); // transom
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+  return g;
+}
+let QUAY = null;
+function quayGeos() {
+  if (QUAY) return QUAY;
+  const dark = '#2b2b2b', cyl = (rt, rb, h, seg = 10) => new THREE.CylinderGeometry(rt, rb, h, seg);
+  const box = (w, h, d) => new THREE.BoxGeometry(w, h, d);
+  QUAY = {
+    mat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7, metalness: 0.15 }),
+    boatMat: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, metalness: 0.05 }),
+    glowMat: new THREE.MeshBasicMaterial({ color: '#ffd9a0' }),
+    // cast mooring bollard: base plate, waisted post, mushroom head
+    bollard: mergeColored([[cyl(0.32, 0.36, 0.08, 12), dark, Mx(0, 0.04, 0)], [cyl(0.2, 0.26, 0.55, 12), dark, Mx(0, 0.35, 0)], [cyl(0.32, 0.28, 0.14, 12), dark, Mx(0, 0.68, 0)]]),
+    // rubber fender hanging on the quay wall
+    fender: mergeColored([[box(0.5, 2.4, 0.35), '#1a1a1a', Mx(0, -1.3, 0)]]),
+    // painted kerb along the quay edge, 90 m long (edge runs along x)
+    kerb: mergeColored([[box(90, 0.22, 0.45), '#d8c24a', Mx(0, 0.11, 0)]]),
+    // street light: pole, arm toward −z, lamp housing (glow added separately)
+    pole: mergeColored([[cyl(0.07, 0.11, 8, 8), '#4a5258', Mx(0, 4, 0)], [cyl(0.04, 0.04, 1.6, 6), '#4a5258', Mx(0, 7.9, -0.75, Math.PI / 2, 0, 0)], [box(0.35, 0.16, 0.6), '#3a4046', Mx(0, 7.85, -1.5)], [cyl(0.25, 0.3, 0.3, 8), '#3a4046', Mx(0, 0.15, 0)]]),
+    glow: mergeColored([[box(0.28, 0.05, 0.5), '#ffffff', Mx(0, 7.75, -1.5)]]),
+    // slatted bench facing −z (the water)
+    bench: mergeColored([
+      ...[0, 1, 2].map(i => [box(1.8, 0.04, 0.11), '#8a6a44', Mx(0, 0.45, -0.18 + i * 0.13)]),
+      ...[0, 1].map(i => [box(1.8, 0.1, 0.035), '#8a6a44', Mx(0, 0.62 + i * 0.14, 0.2, -0.2, 0, 0)]),
+      ...[-0.8, 0.8].map(x => [box(0.06, 0.45, 0.5), '#3a3a3a', Mx(x, 0.22, 0)]),
+      ...[-0.8, 0.8].map(x => [box(0.05, 0.45, 0.05), '#3a3a3a', Mx(x, 0.65, 0.22)]),
+    ]),
+  };
+  // moored boats (bow toward −z)
+  QUAY.sail = mergeColored([
+    [hullGeo(10, 3.3, 0.9, 0.6), '#f2f1ec'], [box(3.2, 0.05, 0.02), '#1f3550', Mx(0, 0.75, 0, 0, 0, 0, 1.0, 1, 1)],
+    [box(1.9, 0.55, 3.6), '#ecebe6', Mx(0, 1.15, 0.3)], [box(1.6, 0.18, 0.05), '#26313a', Mx(0, 1.28, -1.5)],
+    [cyl(0.07, 0.09, 13.5, 8), '#c8ccd0', Mx(0, 7.6, -1.2)], [cyl(0.05, 0.05, 4.2, 6), '#c8ccd0', Mx(0, 2.3, 0.9, Math.PI / 2, 0, 0)],
+    [cyl(0.2, 0.17, 3.8, 8), '#1f4f8a', Mx(0, 2.5, 0.9, Math.PI / 2, 0, 0)], // sail cover on the boom
+    [cyl(0.012, 0.012, 13.6, 3), '#9aa0a6', Mx(0, 7.2, -3.6, 0.36, 0, 0)], [cyl(0.012, 0.012, 13.6, 3), '#9aa0a6', Mx(0, 7.2, 2.8, -0.33, 0, 0)], // forestay, backstay
+  ]);
+  QUAY.motor = mergeColored([
+    [hullGeo(9, 3.1, 1.0, 0.5), '#f4f4f2'], [box(3.1, 0.12, 0.02), '#3a3a3a', Mx(0, 0.5, 0)],
+    [box(2.5, 1.1, 3.6), '#f4f4f2', Mx(0, 1.55, 0.6)], [box(2.52, 0.42, 3.0), '#1c242c', Mx(0, 1.7, 0.4)],
+    [box(2.2, 0.08, 2.4), '#f4f4f2', Mx(0, 2.15, 0.9)], [box(0.9, 0.5, 0.05), '#22303a', Mx(0, 2.4, 0.1, -0.3, 0, 0)],
+  ]);
+  QUAY.fish = mergeColored([
+    [hullGeo(13, 4.4, 1.5, 1.1), '#2f5f9a'], [box(4.4, 0.18, 0.02), '#f2f2ee', Mx(0, 1.25, 0)],
+    [box(2.8, 2.2, 2.8), '#f2f2ee', Mx(0, 2.6, -2.2)], [box(2.82, 0.6, 2.4), '#1c242c', Mx(0, 3.2, -2.4)], [box(3.0, 0.12, 3.0), '#c43b2b', Mx(0, 3.75, -2.2)],
+    [cyl(0.12, 0.14, 6, 8), '#e8e8e2', Mx(0, 6.5, -2.0)], [box(0.9, 0.1, 0.1), '#e8e8e2', Mx(0, 7.6, -2.0)],
+    [cyl(0.1, 0.1, 4.2, 6), '#d97a1f', Mx(-1.7, 3.3, 4.6, 0, 0, 0.18)], [cyl(0.1, 0.1, 4.2, 6), '#d97a1f', Mx(1.7, 3.3, 4.6, 0, 0, -0.18)], [box(3.6, 0.2, 0.2), '#d97a1f', Mx(0, 5.3, 4.6)], // stern gantry
+    [cyl(0.6, 0.6, 1.4, 12), '#3a3a3a', Mx(0, 2.0, 3.0, 0, 0, Math.PI / 2)], // net drum
+  ]);
+  return QUAY;
+}
+// Crowd figures for quaysides, built once and cloned (clones share geometry).
+let CROWD = null;
+function crowdTemplates() {
+  if (CROWD) return CROWD;
+  let seed = 1234567; const rng = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const walkSet = (role) => { const s0 = seed; return [-1, 0, 1].map(ph => { seed = s0; return makeHuman({ role, pose: 'walk', phase: ph, lod: 'low', rng }); }); };
+  const mark = (o) => { o.traverse(m => { if (m.geometry) m.geometry.userData.shared = true; }); return o; };
+  CROWD = { walk: [], hivis: [], stand: [], hivisStand: [], sit: [], angler: [] };
+  for (const role of ['local', 'local', 'tourist', 'tourist', 'casual', 'casual', 'casual', 'local', 'tourist', 'casual']) { CROWD.walk.push(walkSet(role).map(mark)); seed = (seed * 48271) % 2147483647; }
+  for (let i = 0; i < 3; i++) { CROWD.hivis.push(walkSet('hivis').map(mark)); seed = (seed * 48271) % 2147483647; }
+  for (const role of ['local', 'tourist', 'casual', 'local']) CROWD.stand.push(mark(makeHuman({ role, pose: 'stand', lod: 'low', rng })));
+  for (let i = 0; i < 3; i++) CROWD.hivisStand.push(mark(makeHuman({ role: 'hivis', pose: i === 2 ? 'wave' : 'stand', lod: 'low', rng })));
+  for (const role of ['local', 'tourist', 'casual']) { const h = makeHuman({ role, pose: 'sit', lod: 'low', rng }); h.position.z = 0; CROWD.sit.push(mark(h)); }
+  for (let i = 0; i < 3; i++) { // angler with a rod over the edge
+    const g = new THREE.Group(); g.add(makeHuman({ role: i ? 'local' : 'fisher', pose: 'stand', lod: 'low', rng }));
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.018, 3.2, 5), new THREE.MeshStandardMaterial({ color: '#2a2a2a', roughness: 0.4 }));
+    rod.position.set(0.25, 1.6, -1.2); rod.rotation.x = -1.0; g.add(rod);
+    const line = new THREE.Mesh(new THREE.CylinderGeometry(0.002, 0.002, 4, 3), new THREE.MeshBasicMaterial({ color: '#dddddd' })); line.position.set(0.25, 0.6, -2.6); g.add(line);
+    CROWD.angler.push(mark(g));
+  }
+  return CROWD;
+}
+
 export class Terrain {
   constructor(scene) {
     this.scene = scene;
@@ -191,10 +316,11 @@ export class Terrain {
     this.midId = -1; this.farId = -1; this.nearCenter = null;
     this.nightMats = [];
     this.lamps = [];
+    this.walkers = []; this.moored = []; this.crowd = null; this.lifeT = performance.now();
     this.mats = { near: terrainMaterial(), mid: terrainMaterial(), far: terrainMaterial() };
     const [ft, fe] = facadeTextures('house'), [gt, ge] = facadeTextures('glass'), [wt] = facadeTextures('ware');
     const mk = (map, emissiveMap, rough, metal) => { const m = new THREE.MeshStandardMaterial({ map, emissiveMap: emissiveMap || null, emissive: emissiveMap ? '#ffffff' : '#000000', emissiveIntensity: 0, vertexColors: true, roughness: rough, metalness: metal }); if (emissiveMap) this.nightMats.push(m); return m; };
-    this.bMats = { house: mk(ft, fe, .85, 0), glass: mk(gt, ge, .25, .5), ware: mk(wt, null, .7, .3), roof: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .8 }) };
+    this.bMats = { house: mk(ft, fe, .85, 0), glass: mk(gt, ge, .25, .5), ware: mk(wt, null, .7, .3), roof: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: .8 }), pave: new THREE.MeshStandardMaterial({ map: pavingTexture(), vertexColors: true, roughness: .92 }) };
     // shared tree geometries
     const merge = (parts) => { const g = new THREE.BufferGeometry(); const P = [], N = [], C = [], I = []; for (const [geo, col, mtx] of parts) { const gg = geo.toNonIndexed(); gg.applyMatrix4(mtx); const pa = gg.attributes.position, na = gg.attributes.normal; const base = P.length / 3; for (let i = 0; i < pa.count; i++) { P.push(pa.getX(i), pa.getY(i), pa.getZ(i)); N.push(na.getX(i), na.getY(i), na.getZ(i)); C.push(col.r, col.g, col.b); I.push(base + i); } } g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setIndex(I); return g; };
     const M = (x, y, z, sx = 1, sy = 1, sz = 1) => new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), new THREE.Quaternion(), new THREE.Vector3(sx, sy, sz));
@@ -229,6 +355,7 @@ export class Terrain {
     // position meshes relative to the ship (ship sits at scene origin)
     const place = (mesh, t) => { if (!mesh || !t) return; const [e, n] = tileEN(t, lat, lon); mesh.position.set(-e, 0, n); };
     place(this.mid, nav); place(this.near, nav); place(this.objs, nav); place(this.far, fine.far);
+    this.animateLife();
     // holes so finer levels show through
     if (nav && this.near) { const [cx, cn] = this.nearCenter, h = this.nearHalf; this.mats.mid.userData.hole.value.set(cx - h, -cn - h, cx + h, -cn + h); }
     else this.mats.mid.userData.hole.value.set(1e9, 1e9, -1e9, -1e9);
@@ -236,7 +363,41 @@ export class Terrain {
     else this.mats.far.userData.hole.value.set(1e9, 1e9, -1e9, -1e9);
   }
   disposeMesh(k) { const m = this[k]; if (!m) return; this.group.remove(m); m.geometry.dispose(); this[k] = null; }
-  clearObjs() { if (this.objs) { this.group.remove(this.objs); this.objs.traverse(o => { if (o.geometry) o.geometry.dispose(); }); this.objs = null; } this.lamps = []; }
+  clearObjs() {
+    if (this.objs) { this.group.remove(this.objs); this.objs.traverse(o => { if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose(); }); this.objs = null; }
+    this.lamps = []; this.walkers = []; this.moored = []; this.crowd = null;
+  }
+  // walkers stroll along the quays; moored boats ride the swell
+  animateLife() {
+    const now = performance.now(), dt = Math.min(0.1, (now - this.lifeT) / 1000); this.lifeT = now;
+    if (!this.objs) return;
+    const ox = this.objs.position.x, oz = this.objs.position.z;
+    const near = (x, z, r) => (x + ox) ** 2 + (z + oz) ** 2 < r * r;
+    for (const w of this.walkers) {
+      const o = w.obj;
+      w.s += w.dir * w.speed * dt;
+      if (Math.abs(w.s) > w.len / 2) { w.s = Math.sign(w.s) * w.len / 2; w.dir = -w.dir; }
+      const e = w.ax + w.tx * w.s, n = w.an + w.ty * w.s;
+      o.position.set(e, w.y, -n);
+      const vis = near(e, -n, 900); o.visible = vis; if (!vis) continue;
+      o.rotation.y = Math.atan2(-w.tx * w.dir, w.ty * w.dir);
+      w.t += dt * w.speed / 1.3 * 3.6; // four frames per gait cycle, ~1.8 steps/s at 1.3 m/s
+      const f = [0, 1, 2, 1][Math.floor(w.t) % 4];
+      o.userData.frames.forEach((c, i) => { c.visible = i === f; });
+    }
+    if (this.moored.length) {
+      const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(), p = new THREE.Vector3(), sc = new THREE.Vector3(1, 1, 1), tt = now / 1000;
+      for (const { im, list } of this.moored) {
+        list.forEach((b, i) => {
+          const x = b.e, z = -b.n, sx = x + ox, sz = z + oz;
+          const h = waveHeight(sx, -sz) * 0.5; // sheltered alongside the quay
+          eu.set(Math.sin(tt * 0.9 + b.ph) * 0.02, b.ang, Math.sin(tt * 0.7 + b.ph) * 0.035, 'YXZ');
+          q.setFromEuler(eu); p.set(x, h, z); m4.compose(p, q, sc); im.setMatrixAt(i, m4);
+        });
+        im.instanceMatrix.needsUpdate = true;
+      }
+    }
+  }
 
   portsIn(t) {
     const out = [];
@@ -333,6 +494,7 @@ export class Terrain {
     this.near = this.gridMesh(t, e, n, half, N, this.mats.near);
     this.group.add(this.near);
     this.objs = new THREE.Group(); this.group.add(this.objs);
+    this.crowd = new THREE.Group(); this.objs.add(this.crowd);
     this.populate(t, e, n, half, this.near.userData.S);
   }
 
@@ -373,7 +535,7 @@ export class Terrain {
       }
     }
     // ---- settlements ----
-    const B = { house: new GeoBuilder(), glass: new GeoBuilder(), ware: new GeoBuilder(), roof: new GeoBuilder() };
+    const B = { house: new GeoBuilder(), glass: new GeoBuilder(), ware: new GeoBuilder(), roof: new GeoBuilder(), pave: new GeoBuilder() };
     const wallCols = C.arid > 0.5 ? ['#e8dcc2', '#d9c7a3', '#efe6d4', '#cdb894'] : C.tropic > 0.5 ? ['#f2efe6', '#e6d7b8', '#cfe0e2', '#f0d8c0'] : C.cold > 0.5 ? ['#b23a2c', '#e8e1d2', '#d9b44a', '#3d5a7a', '#efefe8'] : ['#e6ded0', '#d4c3a8', '#bfa58a', '#efe9df', '#c9b79c'];
     const roofCols = C.arid > 0.5 ? null : C.cold > 0.5 ? ['#2d2d2d', '#5a2b22', '#3a4652'] : ['#9c4a32', '#8a3c2a', '#5b5f66', '#7a3a2a', '#4a4d52'];
     const col = new THREE.Color(), col2 = new THREE.Color();
@@ -412,7 +574,7 @@ export class Terrain {
       this.buildPort(t, p, pe, pn, P.r, S, B, rnd, house, C);
     }
     const add = (b, m) => { if (!b.i.length) return; const mesh = new THREE.Mesh(b.build(), m); mesh.castShadow = true; mesh.receiveShadow = true; this.objs.add(mesh); };
-    add(B.house, this.bMats.house); add(B.glass, this.bMats.glass); add(B.ware, this.bMats.ware); add(B.roof, this.bMats.roof);
+    add(B.house, this.bMats.house); add(B.glass, this.bMats.glass); add(B.ware, this.bMats.ware); add(B.roof, this.bMats.roof); add(B.pave, this.bMats.pave);
   }
 
   buildPort(t, p, pe, pn, R, S, B, rnd, house, C) {
@@ -450,15 +612,18 @@ export class Terrain {
     const craneM = new THREE.MeshStandardMaterial({ color: '#c33a26', roughness: .55, metalness: .4 });
     const craneM2 = new THREE.MeshStandardMaterial({ color: '#2a63b8', roughness: .55, metalness: .4 });
     const boxG = new THREE.BoxGeometry(1, 1, 1);
-    const stacks = [];
+    const stacks = [], quays = [];
     for (const [e, n] of shore) {
       if (!free(e, n, 85)) continue;
       const [gx, gy] = grad(e, n); const ang = Math.atan2(gy, gx); // inland direction
       const r = S.h(e + gx * 30, n + gy * 30); if (!r) continue;
       used.push([e, n]);
       const y = Math.max(1.5, r.hgt);
+      quays.push({ e, n, gx, gy, y, crane: cranes < nCr });
       // quay apron
-      B.house.box(e + gx * 15, -3, -(n + gy * 15), 90, 70, y + 3, -ang + Math.PI / 2, col.set('#9a9790'), 50, 50, true, col2.set('#8f8c86'));
+      B.house.box(e + gx * 15, -3, -(n + gy * 15), 90, 70, y + 3, -ang + Math.PI / 2, col.set('#9a9790'), 50, 50, false);
+      { const a = -ang + Math.PI / 2, ca = Math.cos(a), sa = Math.sin(a), x = e + gx * 15, z = -(n + gy * 15), Pt = (u, v) => [x + u * ca - v * sa, y, z + u * sa + v * ca];
+        B.pave.quad(Pt(-45, -35), Pt(-45, 35), Pt(45, 35), Pt(45, -35), [0, 1, 0], 90 / 6, 70 / 6, col2.set(['#c9c6be', '#bdb9b0', '#c4c0b6'][Math.floor(rnd() * 3)])); }
       if (cranes < nCr) {
         cranes++;
         const g = new THREE.Group(); const m = cranes % 3 === 0 ? craneM2 : craneM;
@@ -500,6 +665,93 @@ export class Terrain {
       let best = null, bd = Infinity;
       for (let rad = 150; rad < 4000 && !best; rad += 150) for (let k = 0; k < 24; k++) { const a = k / 24 * Math.PI * 2, e = se + Math.cos(a) * rad, n = sn + Math.sin(a) * rad; const s = sdfEN(t, e, n); if (s !== null && s > 15 && s < 80 && rad < bd) { bd = rad; best = [e, n]; } }
       if (best) this.lighthouse(best[0], best[1], S);
+    }
+    if (quays.length) this.dressQuays(t, p, quays, S, rnd, C);
+  }
+
+  // Quayside life, as seen in real harbours: painted quay edge, mooring bollards, rubber fenders on
+  // the wall, street lights (lit at night), benches and trees along the promenade, boats moored
+  // alongside, and people — walkers, dock workers in hi-vis near the cranes, anglers at the edge,
+  // people sitting on benches.
+  dressQuays(t, p, quays, S, rnd, C) {
+    const pick = a => a[Math.floor(rnd() * a.length) % a.length];
+    const lists = { bollard: [], fender: [], kerb: [], pole: [], head: [], bench: [], tree: [] };
+    const boats = [], people = [];
+    const isWater = (e, n) => { const s = sdfEN(t, e, n); return s !== null && s < -1.5; };
+    const ind = p.size >= 2;
+    for (const q of quays) {
+      const tx = -q.gy, ty = q.gx; // along the quay (east, north)
+      const ex = q.e - q.gx * 20, en = q.n - q.gy * 20; // seaward edge centre
+      const at = (s, back) => [ex + tx * s + q.gx * back, en + ty * s + q.gy * back];
+      const ang = Math.atan2(ty, tx); // scene rotation that lays local x along the quay and −z toward the water
+      const wet = isWater(ex - q.gx * 3, en - q.gy * 3);
+      lists.kerb.push([ex + q.gx * 0.4, q.y, en + q.gy * 0.4, ang]);
+      for (let s = -40; s <= 40; s += 10) { const [e, n] = at(s, 1.0); lists.bollard.push([e, q.y, n, ang]); }
+      if (wet) for (let s = -37; s <= 37; s += 15) { const [e, n] = at(s, -0.2); lists.fender.push([e, q.y, n, ang]); }
+      for (let s = -36; s <= 36; s += 24) { const [e, n] = at(s, 8); lists.pole.push([e, q.y, n, ang, q.gx, q.gy]); }
+      if (!q.crane) {
+        for (let s = -30; s <= 30; s += 20) { const [e, n] = at(s + 10, 11); lists.bench.push([e, q.y, n, ang]); if (rnd() < 0.3) people.push({ kind: 'sit', e: e + q.gx * 0.15, n: n + q.gy * 0.15, y: q.y + 0.02, face: [-q.gx, -q.gy] }); }
+        if (!C || C.ice < 0.5) for (let s = -35; s <= 35; s += 14) { const [e, n] = at(s, 16 + rnd() * 2); lists.tree.push([e, q.y, n, rnd() * 6]); }
+      }
+      // boats moored alongside
+      if (wet) {
+        const kinds = ind ? ['fish', 'fish', 'motor', 'sail'] : ['sail', 'sail', 'motor', 'motor', 'fish'];
+        for (let s = -34; s <= 34; s += 14 + rnd() * 6) {
+          if (rnd() < (ind ? 0.35 : 0.2)) continue;
+          const k = pick(kinds), B = k === 'fish' ? 4.6 : 3.6;
+          const [e, n] = at(s, -(B / 2 + 1.2));
+          if (!isWater(e, n) || !isWater(e - q.gx * 4, n - q.gy * 4)) continue;
+          boats.push({ kind: k, e, n, ang: Math.atan2(-tx, ty) + (rnd() < 0.5 ? 0 : Math.PI), ph: rnd() * 6 });
+        }
+      }
+      // people
+      const nWalk = 1 + Math.floor(rnd() * (ind ? 2.2 : 3.2));
+      for (let i = 0; i < nWalk; i++) people.push({ kind: 'walk', ax: ex + q.gx * (5 + rnd() * 9), an: en + q.gy * (5 + rnd() * 9), tx, ty, len: 80, s: (rnd() - 0.5) * 70, dir: rnd() < 0.5 ? 1 : -1, y: q.y, role: q.crane ? 'hivis' : pick(['local', 'local', 'tourist', 'casual', 'casual']), speed: 1.15 + rnd() * 0.35 });
+      if (wet && rnd() < 0.4) { const [e, n] = at((rnd() - 0.5) * 60, 1.6); people.push({ kind: 'angler', e, n, y: q.y, face: [-q.gx, -q.gy] }); }
+      if (q.crane && rnd() < 0.7) { const [e, n] = at((rnd() - 0.5) * 30, 6 + rnd() * 10); people.push({ kind: 'stand', role: 'hivis', e, n, y: q.y, face: [rnd() - 0.5, rnd() - 0.5] }); }
+    }
+    const col = new THREE.Color(), m4 = new THREE.Matrix4(), qq = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    const inst = (geo, mat, list, scale = 1) => {
+      if (!list.length) return null;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach(([e, y, n, a], i) => { qq.setFromAxisAngle(up, a); m4.compose(new THREE.Vector3(e, y, -n), qq, new THREE.Vector3(scale, scale, scale)); im.setMatrixAt(i, m4); });
+      im.castShadow = true; im.receiveShadow = true; this.objs.add(im); return im;
+    };
+    const Q = quayGeos();
+    inst(Q.bollard, Q.mat, lists.bollard);
+    inst(Q.fender, Q.mat, lists.fender);
+    inst(Q.kerb, Q.mat, lists.kerb);
+    inst(Q.bench, Q.mat, lists.bench);
+    // street lights: arm reaches toward the water
+    const poles = lists.pole.map(([e, y, n, a]) => [e, y, n, a]);
+    inst(Q.pole, Q.mat, poles);
+    const glow = inst(Q.glow, Q.glowMat, poles); if (glow) { glow.castShadow = false; this.lamps.push(glow); }
+    if (lists.tree.length) {
+      const im = new THREE.InstancedMesh(this.treeGeo.broad, this.treeMat, lists.tree.length);
+      lists.tree.forEach(([e, y, n, a], i) => { qq.setFromAxisAngle(up, a); const sc = 0.55 + rnd() * 0.25; m4.compose(new THREE.Vector3(e, y, -n), qq, new THREE.Vector3(sc, sc, sc)); im.setMatrixAt(i, m4); im.setColorAt(i, col.set(pick(['#3d5f27', '#4a6b2e', '#33502a'])).offsetHSL(0, 0, (rnd() - 0.5) * 0.05)); });
+      im.castShadow = true; this.objs.add(im);
+    }
+    // moored boats bob on the waves (animated in update)
+    for (const k of ['sail', 'motor', 'fish']) {
+      const list = boats.filter(b => b.kind === k); if (!list.length) continue;
+      const im = new THREE.InstancedMesh(Q[k], Q.boatMat, list.length);
+      im.castShadow = true; im.receiveShadow = true; im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      this.objs.add(im); this.moored.push({ im, list });
+    }
+    // people
+    const T = crowdTemplates();
+    for (const pp of people) {
+      let obj;
+      if (pp.kind === 'walk') {
+        const tpl = pick(pp.role === 'hivis' ? T.hivis : T.walk);
+        obj = new THREE.Group(); obj.userData.frames = tpl.map(f => { const c = f.clone(); c.visible = false; obj.add(c); return c; });
+        pp.obj = obj; pp.t = rnd() * 4; this.walkers.push(pp);
+      } else {
+        obj = pick(pp.kind === 'sit' ? T.sit : pp.kind === 'angler' ? T.angler : pp.role === 'hivis' ? T.hivisStand : T.stand).clone();
+        obj.position.set(pp.e, pp.y, -pp.n);
+        obj.rotation.y = Math.atan2(-pp.face[0], pp.face[1]);
+      }
+      this.crowd.add(obj);
     }
   }
   lighthouse(e, n, S) {

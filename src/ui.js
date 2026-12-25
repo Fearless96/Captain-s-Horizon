@@ -553,6 +553,7 @@ export function openHelp() {
   <tr><td><kbd>F</kbd></td><td>Dock / open port services · <kbd>U</kbd> cast off</td></tr>
   <tr><td><kbd>G</kbd></td><td>Fishing gear · <kbd>Space</kbd> or <kbd>B</kbd> strike when a fish bites</td></tr>
   <tr><td><kbd>J</kbd> / <kbd>K</kbd></td><td>Hold 2,5 kn / 7 kn fishing speed (any throttle input cancels)</td></tr>
+  <tr><td><kbd>N</kbd></td><td>Sound the ship's horn (hold) — pitch depends on vessel length</td></tr>
   <tr><td><kbd>R</kbd></td><td>Coastguard radio</td></tr>
   <tr><td><kbd>M</kbd> / <kbd>Tab</kbd></td><td>Chart (click a port to plot a route; right-click the sea for a waypoint)</td></tr>
   <tr><td><kbd>+</kbd>/<kbd>-</kbd></td><td>Time compression 1× – 5000×</td></tr>

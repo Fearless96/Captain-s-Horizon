@@ -1,6 +1,6 @@
 {
   "name": "captains-horizon",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Captain's Horizon - a world-spanning boating simulator",
   "scripts": {
     "build": "node scripts/build.mjs",

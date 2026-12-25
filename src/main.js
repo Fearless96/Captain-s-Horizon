@@ -14,7 +14,7 @@ import { TELE, TELE_STOP, usesTelegraph, createNav, createShip } from './ship.js
 import { fishingGroundAt } from './world.js';
 import { catchRates, GEAR } from './economy.js';
 import { SPECIES, OPEN_OCEAN_SPECIES } from './data/geo.js';
-import { KN, DEG, clamp } from './util.js';
+import { KN, DEG, clamp, distKm } from './util.js';
 import { PORT_BY_ID, PORTS } from './data/ports.js';
 
 const $ = s => document.querySelector(s);
@@ -135,7 +135,8 @@ function frame(now) {
     if (hudT <= 0) {
       hudT = 0.12; updateHUD(env);
       if (view === '3d') { mini.follow = true; mini.draw(G, {}); }
-      audio.update({ hs: env.hs, speed: Math.abs(G.nav.u), wind: env.windSpeed, rain: env.rain, op: st.t.op, n: G.nav.n, aux: G.nav.auxOn, running: !G.docked, view3d: view === '3d' });
+      const np = nearestPort();
+      audio.update({ hs: env.hs, speed: Math.abs(G.nav.u), wind: env.windSpeed, rain: env.rain, op: st.t.op, n: G.nav.n, aux: G.nav.auxOn, running: !G.docked, view3d: view === '3d', len: st.t.len, maxKn: st.maxKn, model: st.t.model, sail: !!st.t.sail, camMode: r3d.cam.mode, portKm: np.d, portSize: np.p?.size || 1, day: clamp(env.sunEl / 12 + 0.5, 0, 1), fog: env.fog, dt: 0.12 });
     }
   }
 }
@@ -223,6 +224,16 @@ function keyAction(k) {
       return;
   }
 }
+// nearest harbour (for harbour ambience); cached for a second
+let npCache = { t: -1, d: 99, p: null };
+function nearestPort() {
+  const now = performance.now();
+  if (now - npCache.t < 1000) return npCache;
+  let best = null, bd = Infinity;
+  for (const p of PORTS) { const d = distKm(G.nav.lat, G.nav.lon, p.alat, p.alon); if (d < bd) { bd = d; best = p; } }
+  npCache = { t: now, d: bd, p: best };
+  return npCache;
+}
 window.addEventListener('keydown', e => {
   if (UI.mg) { minigameKey(e, true); return; }
   const tag = document.activeElement?.tagName;
@@ -255,14 +266,15 @@ window.addEventListener('keydown', e => {
     case 'KeyI': openShipPanel(); break;
     case 'KeyL': openLog(); break;
     case 'KeyH': openHelp(); break;
+    case 'KeyN': if (!e.repeat) audio.hornStart(st.t.len); break;
     case 'KeyM': case 'Tab': e.preventDefault(); setView(view === 'chart' ? '3d' : 'chart'); break;
     case 'KeyC': r3d.cam.mode = { chase: 'orbit', orbit: 'bridge', bridge: 'chase' }[r3d.cam.mode]; r3d.cam.lookYaw = 0; r3d.cam.lookPitch = 0; toast(`Camera: ${r3d.cam.mode}`, 'info'); break;
     case 'Equal': case 'NumpadAdd': case 'Period': changeComp(1); break;
     case 'Minus': case 'NumpadSubtract': case 'Comma': changeComp(-1); break;
   }
 });
-window.addEventListener('keyup', e => { keys[e.code] = false; if (UI.mg) minigameKey(e, false); });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+window.addEventListener('keyup', e => { keys[e.code] = false; if (e.code === 'KeyN') audio.hornStop(); if (UI.mg) minigameKey(e, false); });
+window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; audio.hornStop(); });
 function changeComp(d) {
   const list = Game.COMPRESSION;
   let i = list.indexOf(G.compression); if (i < 0) i = 0;
@@ -367,4 +379,4 @@ $('#importFile').addEventListener('change', async e => {
 document.querySelector('#modal .pclose').addEventListener('click', () => closeModal());
 
 boot().catch(err => { console.error(err); $('#loadText').textContent = 'Error: ' + err.message; });
-window.__game = { Game, get G() { return G; }, world, get r3d() { return r3d; }, createShip, UI: UIm, BOATS, FL, PORTS, makeHuman, get chart() { return chart; } };
+window.__game = { Game, get G() { return G; }, world, get r3d() { return r3d; }, createShip, UI: UIm, BOATS, FL, PORTS, makeHuman, get chart() { return chart; }, get audio() { return audio; } };
